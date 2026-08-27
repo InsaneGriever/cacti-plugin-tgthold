@@ -47,11 +47,6 @@ Hooks: `thold_action`, `thold_device_down`, `thold_device_recovering`.
 
 5. Test: **Configuration → Telegram Test**, or the button on the Settings tab.
 
-## Bot token
-
-Password fields on the form are always empty. Leaving them blank keeps the current token. Enter a new token twice to confirm. The token is never displayed in HTML or on the test page.
-
-Stored in the Cacti `settings` table as `tgthold_bot_token` (not in plugin files). Uninstall does not remove settings.
 
 ## Message templates
 
@@ -69,8 +64,6 @@ Placeholder values are escaped for the selected Parse Mode; HTML/Markdown markup
 ```
 
 Set **Public Cacti URL** (or Cacti Reports `base_url`); otherwise links may be empty when messages are sent from the poller.
-
-Telegram HTML does **not** support colored text (only bold, italic, underline, strikethrough, code, links, spoiler, blockquote).
 
 The **Telegram Test** page shows a preview of both templates with sample data.
 
