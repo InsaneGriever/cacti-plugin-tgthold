@@ -1,0 +1,19 @@
+# Changelog
+
+## 1.0.0
+
+Initial release.
+
+- Telegram notifications for Cacti Thold: threshold alerts, warnings, restorals, device down / recovering
+- Required dependency on Thold (`requires = thold:1.2.1`)
+- Bot token and multiple chat IDs (token never shown in HTML; confirm-to-set)
+- Custom Telegram Bot API base URL
+- Proxy: HTTP, HTTPS, SOCKS5, SOCKS5h with optional authentication (proxy password never shown in HTML)
+- Parse modes: plain text, HTML, MarkdownV2
+- Editable threshold and device message templates with placeholders
+- Placeholders `{graph_url}` and `{thold_url}` with optional Public Cacti URL
+- Optional graph PNG attach (Light / Dark / Auto theme, selectable timespan)
+- Per-event enable/disable and skip re-alerts
+- Silent mode: off, always, or schedule (time window + weekdays, overnight supported)
+- Console test page with template preview
+- Settings tab: Telegram
