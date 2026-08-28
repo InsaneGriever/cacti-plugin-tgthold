@@ -68,6 +68,15 @@ function tgthold_test_form() {
 	form_end_row();
 
 	form_alternate_row();
+	print '<td>' . __('API Retry', 'tgthold') . '</td>';
+	if (!empty($cfg['api_retry_enabled'])) {
+		print '<td>' . html_escape(__('Enabled', 'tgthold') . ' (' . (int) $cfg['api_retry_count'] . ' ' . __('retries', 'tgthold') . ')') . '</td>';
+	} else {
+		print '<td>' . __('Disabled', 'tgthold') . '</td>';
+	}
+	form_end_row();
+
+	form_alternate_row();
 	print '<td>' . __('Silent', 'tgthold') . '</td>';
 	$silent = isset($cfg['silent_mode']) ? $cfg['silent_mode'] : 'off';
 	if ($silent === 'always') {
@@ -86,6 +95,11 @@ function tgthold_test_form() {
 	} else {
 		print '<td>' . __('Off', 'tgthold') . '</td>';
 	}
+	form_end_row();
+
+	form_alternate_row();
+	print '<td>' . __('Event Emoji', 'tgthold') . '</td>';
+	print '<td>' . (!empty($cfg['use_emoji']) ? __('Enabled', 'tgthold') : __('Disabled', 'tgthold')) . '</td>';
 	form_end_row();
 
 	form_alternate_row();
@@ -125,8 +139,10 @@ function tgthold_test_form() {
 function tgthold_print_template_previews($cfg) {
 	$vars = tgthold_sample_vars();
 
-	$thold_preview  = tgthold_apply_template($cfg['template_thold'], $vars, $cfg['parse_mode']);
-	$device_preview = tgthold_apply_template($cfg['template_device'], $vars, $cfg['parse_mode']);
+	$thold_preview  = tgthold_format_notification($cfg['template_thold'], $vars, $cfg, tgthold_thold_event_emoji($vars['class'], false));
+	$device_vars = $vars;
+	$device_vars['status'] = 'DOWN';
+	$device_preview = tgthold_format_notification($cfg['template_device'], $device_vars, $cfg, tgthold_device_event_emoji('DOWN'));
 
 	html_start_box(__('Template Preview (sample data)', 'tgthold'), '100%', '', '3', 'center', '');
 
@@ -172,8 +188,9 @@ function tgthold_test_message() {
 		$vars['message'] = __('Proxy', 'tgthold') . ': ' . (($cfg['proxy_type'] === '' || $cfg['proxy_type'] === 'none') ? __('disabled', 'tgthold') : $cfg['proxy_type'] . '://' . $cfg['proxy_host'] . ':' . $cfg['proxy_port']);
 		$vars['threshold'] = __('Telegram connectivity check', 'tgthold');
 
-		$text = tgthold_apply_template($cfg['template_thold'], $vars, $cfg['parse_mode']);
-		$resp = tgthold_send_message($text, $cfg);
+		$text = tgthold_format_notification($cfg['template_thold'], $vars, $cfg, tgthold_thold_event_emoji('alert', false));
+		$send_cfg = tgthold_cfg_for_event($cfg, 'alert');
+		$resp = tgthold_send_message($text, $send_cfg);
 
 		form_alternate_row();
 		print '<td>' . __('Message preview', 'tgthold') . '</td>';

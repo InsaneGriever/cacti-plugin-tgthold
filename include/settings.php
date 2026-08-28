@@ -69,6 +69,19 @@ function tgthold_graph_timespan_options() {
 	return $opts;
 }
 
+/**
+ * Per-event silent mode dropdown options.
+ *
+ * @return array
+ */
+function tgthold_silent_event_options() {
+	return array(
+		'default' => __('Follow global silent setting', 'tgthold'),
+		'silent'  => __('Always silent (no sound)', 'tgthold'),
+		'sound'   => __('Always with sound', 'tgthold'),
+	);
+}
+
 function tgthold_config_settings() {
 	global $tabs, $settings;
 
@@ -136,7 +149,7 @@ function tgthold_config_settings() {
 		),
 		'tgthold_silent_mode' => array(
 			'friendly_name' => __('Silent Notifications', 'tgthold'),
-			'description'   => __('Send without sound. "Schedule" uses the time window below (server local time). Overnight windows are supported (e.g. 22:00-07:00).', 'tgthold'),
+			'description'   => __('Global default: send without sound. "Schedule" uses the time window below (server local time). Per-event overrides are configured under Events.', 'tgthold'),
 			'method'        => 'drop_array',
 			'array'         => array(
 				'off'      => __('Disabled (with sound)', 'tgthold'),
@@ -191,6 +204,25 @@ function tgthold_config_settings() {
 			'size'          => '5',
 			'default'       => '15',
 		),
+		'tgthold_api_retry' => array(
+			'friendly_name' => __('Retry on API Errors', 'tgthold'),
+			'description'   => __('Retry transient failures: network timeouts, proxy/gateway errors (HTTP 5xx), rate limits (429). Does not retry bad token, chat ID, blocked bot, or invalid message format.', 'tgthold'),
+			'method'        => 'checkbox',
+			'default'       => '',
+		),
+		'tgthold_api_retry_count' => array(
+			'friendly_name' => __('API Retry Count', 'tgthold'),
+			'description'   => __('Retries after the first failed attempt (1–5). Used when Retry on API Errors is enabled.', 'tgthold'),
+			'method'        => 'drop_array',
+			'array'         => array(
+				'1' => '1',
+				'2' => '2',
+				'3' => '3',
+				'4' => '4',
+				'5' => '5',
+			),
+			'default'       => '2',
+		),
 
 		'tgthold_graphs_header' => array(
 			'friendly_name' => __('Graphs', 'tgthold'),
@@ -220,6 +252,12 @@ function tgthold_config_settings() {
 		'tgthold_templates_header' => array(
 			'friendly_name' => __('Message Templates', 'tgthold'),
 			'method'        => 'spacer',
+		),
+		'tgthold_use_emoji' => array(
+			'friendly_name' => __('Event Emoji Prefix', 'tgthold'),
+			'description'   => __('Prepend an emoji at the start of each message: 🔴 alert / ⚠️ warning / 🟢 restored or device up / 🔁 re-alert / 🔴 device down.', 'tgthold'),
+			'method'        => 'checkbox',
+			'default'       => 'on',
 		),
 		'tgthold_template_thold' => array(
 			'friendly_name' => __('Threshold Template', 'tgthold'),
@@ -279,6 +317,53 @@ function tgthold_config_settings() {
 			'description'   => __('Do not send Telegram messages for Thold re-alert (repeat) events.', 'tgthold'),
 			'method'        => 'checkbox',
 			'default'       => '',
+		),
+
+		'tgthold_silent_events_header' => array(
+			'friendly_name' => __('Per-Event Silent Mode', 'tgthold'),
+			'method'        => 'spacer',
+		),
+		'tgthold_silent_event_alert' => array(
+			'friendly_name' => __('Threshold Alerts — Sound', 'tgthold'),
+			'description'   => __('Notification sound for alert / baseline alert events. "Always with sound" overrides the global silent schedule.', 'tgthold'),
+			'method'        => 'drop_array',
+			'array'         => tgthold_silent_event_options(),
+			'default'       => 'default',
+		),
+		'tgthold_silent_event_warn' => array(
+			'friendly_name' => __('Threshold Warnings — Sound', 'tgthold'),
+			'description'   => __('Notification sound for warning events.', 'tgthold'),
+			'method'        => 'drop_array',
+			'array'         => tgthold_silent_event_options(),
+			'default'       => 'default',
+		),
+		'tgthold_silent_event_normal' => array(
+			'friendly_name' => __('Threshold Restorals — Sound', 'tgthold'),
+			'description'   => __('Notification sound when a threshold returns to normal.', 'tgthold'),
+			'method'        => 'drop_array',
+			'array'         => tgthold_silent_event_options(),
+			'default'       => 'default',
+		),
+		'tgthold_silent_event_device_down' => array(
+			'friendly_name' => __('Device Down — Sound', 'tgthold'),
+			'description'   => __('Notification sound for device down events.', 'tgthold'),
+			'method'        => 'drop_array',
+			'array'         => tgthold_silent_event_options(),
+			'default'       => 'default',
+		),
+		'tgthold_silent_event_device_up' => array(
+			'friendly_name' => __('Device Recovering — Sound', 'tgthold'),
+			'description'   => __('Notification sound for device up / recovering events.', 'tgthold'),
+			'method'        => 'drop_array',
+			'array'         => tgthold_silent_event_options(),
+			'default'       => 'default',
+		),
+		'tgthold_silent_event_realert' => array(
+			'friendly_name' => __('Re-Alerts — Sound', 'tgthold'),
+			'description'   => __('Notification sound for Thold re-alert (repeat) events.', 'tgthold'),
+			'method'        => 'drop_array',
+			'array'         => tgthold_silent_event_options(),
+			'default'       => 'default',
 		),
 
 		'tgthold_proxy_header' => array(

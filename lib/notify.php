@@ -187,13 +187,16 @@ function tgthold_build_device_vars($data, $status) {
  * @param int    $local_graph_id
  * @param int    $timespan
  * @param array  $cfg
+ * @param string|null $event_key alert|warn|normal|device_down|device_up|realert
  */
-function tgthold_dispatch($text, $local_graph_id, $timespan, $cfg) {
+function tgthold_dispatch($text, $local_graph_id, $timespan, $cfg, $event_key = null) {
+	$send_cfg = ($event_key !== null) ? tgthold_cfg_for_event($cfg, $event_key) : $cfg;
+
 	$sent_photo = false;
-	if (!empty($cfg['send_graphs']) && $local_graph_id > 0) {
-		$png = tgthold_render_graph_png($local_graph_id, $timespan, $cfg);
+	if (!empty($send_cfg['send_graphs']) && $local_graph_id > 0) {
+		$png = tgthold_render_graph_png($local_graph_id, $timespan, $send_cfg);
 		if ($png !== false) {
-			$resp = tgthold_send_photo($png, $text, $cfg);
+			$resp = tgthold_send_photo($png, $text, $send_cfg);
 			@unlink($png);
 			$sent_photo = ($resp['sent'] > 0);
 			if (!$sent_photo && cacti_sizeof($resp['errors'])) {
@@ -203,7 +206,7 @@ function tgthold_dispatch($text, $local_graph_id, $timespan, $cfg) {
 	}
 
 	if (!$sent_photo) {
-		$resp = tgthold_send_message($text, $cfg);
+		$resp = tgthold_send_message($text, $send_cfg);
 		if ($resp['failed'] > 0) {
 			cacti_log('WARNING: TgThold sendMessage partial/fail: ' . implode('; ', $resp['errors']), false, 'TGTHOLD');
 		}
@@ -236,8 +239,10 @@ function tgthold_thold_action($save) {
 	}
 
 	$built = tgthold_build_thold_vars($save);
-	$text  = tgthold_apply_template($cfg['template_thold'], $built['vars'], $cfg['parse_mode']);
-	tgthold_dispatch($text, $built['local_graph_id'], $built['timespan'], $cfg);
+	$emoji = tgthold_thold_event_emoji($save['class'], !empty($save['repeat_alert']));
+	$silent_key = tgthold_thold_silent_event_key($save['class'], !empty($save['repeat_alert']));
+	$text  = tgthold_format_notification($cfg['template_thold'], $built['vars'], $cfg, $emoji);
+	tgthold_dispatch($text, $built['local_graph_id'], $built['timespan'], $cfg, $silent_key);
 
 	return $save;
 }
@@ -256,8 +261,8 @@ function tgthold_device_down($data) {
 	}
 
 	$vars = tgthold_build_device_vars($data, 'DOWN');
-	$text = tgthold_apply_template($cfg['template_device'], $vars, $cfg['parse_mode']);
-	tgthold_dispatch($text, 0, 7, $cfg);
+	$text = tgthold_format_notification($cfg['template_device'], $vars, $cfg, tgthold_device_event_emoji('DOWN'));
+	tgthold_dispatch($text, 0, 7, $cfg, 'device_down');
 
 	return $data;
 }
@@ -276,8 +281,8 @@ function tgthold_device_recovering($data) {
 	}
 
 	$vars = tgthold_build_device_vars($data, 'RECOVERING');
-	$text = tgthold_apply_template($cfg['template_device'], $vars, $cfg['parse_mode']);
-	tgthold_dispatch($text, 0, 7, $cfg);
+	$text = tgthold_format_notification($cfg['template_device'], $vars, $cfg, tgthold_device_event_emoji('RECOVERING'));
+	tgthold_dispatch($text, 0, 7, $cfg, 'device_up');
 
 	return $data;
 }

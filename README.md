@@ -1,6 +1,6 @@
 # TgThold — Telegram notifications for Cacti Thold
 
-**Version 1.0.0**
+**Version 1.0.3**
 
 Plugin `tgthold` sends **Thold** events to Telegram: threshold alerts, warnings, and restorals, plus device down / recovering.
 
@@ -21,6 +21,9 @@ Hooks: `thold_action`, `thold_device_down`, `thold_device_recovering`.
 - HTML / MarkdownV2 / plain text parse modes
 - Silent mode: always, or scheduled by time window and weekdays (server local time; overnight windows supported)
 - Test page with template preview (Console → Configuration → Telegram Test)
+- Optional emoji prefix per event type (🔴/⚠️/🟢/🔁)
+- Per-event silent mode (follow global / always silent / always with sound)
+- Optional API retry on transient Telegram/proxy errors (1–5 retries)
 - Settings tab: **Telegram**
 
 ## Installation
@@ -66,6 +69,47 @@ Placeholder values are escaped for the selected Parse Mode; HTML/Markdown markup
 Set **Public Cacti URL** (or Cacti Reports `base_url`); otherwise links may be empty when messages are sent from the poller.
 
 The **Telegram Test** page shows a preview of both templates with sample data.
+
+## Event emoji prefix
+
+When **Event Emoji Prefix** is enabled (default), each message starts with:
+
+| Event | Emoji |
+|-------|-------|
+| Threshold alert | 🔴 |
+| Threshold warning | ⚠️ |
+| Threshold restored | 🟢 |
+| Re-alert | 🔁 |
+| Device down | 🔴 |
+| Device up / recovering | 🟢 |
+
+Emojis are added automatically before your template text. Disable the option in Settings if you prefer plain messages.
+
+## Per-event silent mode
+
+Global **Silent Notifications** sets the default (off, always silent, or scheduled time window).
+
+Under **Per-Event Silent Mode**, each event type can override that default:
+
+| Setting | Effect |
+|---------|--------|
+| Follow global silent setting | Uses the global silent mode / schedule |
+| Always silent (no sound) | Never plays a notification sound for this event |
+| Always with sound | Always plays sound, even during the global silent window |
+
+Example: set **Threshold Warnings** to *Always silent* and **Threshold Alerts** to *Always with sound* — warnings are quiet at night, critical alerts still notify audibly.
+
+## API retry
+
+**Retry on API Errors** (off by default) retries only transient failures:
+
+- Network / cURL timeouts and connection errors
+- HTTP 429, 500, 502, 503, 504 (including via proxy)
+- Invalid JSON when the gateway returns 5xx
+
+Not retried: invalid bot token, wrong chat ID, bot blocked, permission errors, bad HTML/Markdown in the message.
+
+**API Retry Count** (1–5) is the number of retries after the first failed attempt. Each retry is logged to the Cacti log with facility `TGTHOLD`.
 
 ## Silent schedule
 

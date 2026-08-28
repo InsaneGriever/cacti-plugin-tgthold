@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.3
+
+- Optional API retry on transient errors (network, HTTP 5xx, 429): enable/disable and retry count 1–5 (Settings → Telegram)
+- Retries logged to Cacti log (`TGTHOLD`); permanent errors (bad token, chat ID, blocked bot, invalid message) are not retried
+
+## 1.0.2
+
+- Per-event silent mode: each event type can follow the global silent schedule, always send silently, or always with sound (Settings → Telegram → Per-Event Silent Mode)
+
+## 1.0.1
+
+- Optional event emoji prefix at the start of messages (Settings → Telegram → Event Emoji Prefix): 🔴 alert / ⚠️ warning / 🟢 restored or device up / 🔁 re-alert / 🔴 device down
+
 ## 1.0.0
 
 Initial release.

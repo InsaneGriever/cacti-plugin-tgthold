@@ -26,6 +26,13 @@ function tgthold_get_config() {
 		$timeout = 120;
 	}
 
+	$api_retry_count = (int) read_config_option('tgthold_api_retry_count');
+	if ($api_retry_count < 1) {
+		$api_retry_count = 2;
+	} elseif ($api_retry_count > 5) {
+		$api_retry_count = 5;
+	}
+
 	$chats = array();
 	$raw   = trim(read_config_option('tgthold_chat_ids'));
 	if ($raw !== '') {
@@ -75,6 +82,7 @@ function tgthold_get_config() {
 	}
 
 	$silent_days = tgthold_read_silent_days();
+	$silent_event = tgthold_read_silent_event_settings();
 
 	return array(
 		'enabled'               => (read_config_option('tgthold_enabled') == 'on'),
@@ -87,6 +95,7 @@ function tgthold_get_config() {
 		'silent_end'            => $silent_end,
 		'silent_days'           => $silent_days,
 		'disable_notification'  => tgthold_is_silent_now($silent_mode, $silent_start, $silent_end, null, $silent_days),
+		'silent_event'          => $silent_event,
 		'base_url'              => tgthold_public_base_url(),
 		'send_graphs'           => (read_config_option('tgthold_send_graphs') == 'on'),
 		'graph_theme'           => $graph_theme,
@@ -94,12 +103,15 @@ function tgthold_get_config() {
 		'template_thold'        => $template_thold,
 		'template_device'       => $template_device,
 		'timeout'               => $timeout,
+		'api_retry_enabled'     => (read_config_option('tgthold_api_retry') == 'on'),
+		'api_retry_count'       => $api_retry_count,
 		'event_alert'           => (read_config_option('tgthold_event_alert') == 'on'),
 		'event_warn'            => (read_config_option('tgthold_event_warn') == 'on'),
 		'event_normal'          => (read_config_option('tgthold_event_normal') == 'on'),
 		'event_device_down'     => (read_config_option('tgthold_event_device_down') == 'on'),
 		'event_device_up'       => (read_config_option('tgthold_event_device_up') == 'on'),
 		'skip_realert'          => (read_config_option('tgthold_skip_realert') == 'on'),
+		'use_emoji'             => (read_config_option('tgthold_use_emoji') != 'off'),
 		'proxy_type'            => read_config_option('tgthold_proxy_type'),
 		'proxy_host'            => trim((string) read_config_option('tgthold_proxy_host')),
 		'proxy_port'            => trim((string) read_config_option('tgthold_proxy_port')),
@@ -265,6 +277,103 @@ function tgthold_is_silent_now($mode, $start = '22:00', $end = '07:00', $now = n
 }
 
 /**
+ * Config keys for per-event silent mode (default|silent|sound).
+ *
+ * @return string[]
+ */
+function tgthold_silent_event_keys() {
+	return array('alert', 'warn', 'normal', 'device_down', 'device_up', 'realert');
+}
+
+/**
+ * Read per-event silent mode from settings.
+ *
+ * @return array<string,string>
+ */
+function tgthold_read_silent_event_settings() {
+	$out = array();
+
+	foreach (tgthold_silent_event_keys() as $key) {
+		$val = read_config_option('tgthold_silent_event_' . $key);
+		if ($val === false || $val === null || $val === '') {
+			$val = 'default';
+		}
+		$out[$key] = $val;
+	}
+
+	return $out;
+}
+
+/**
+ * Map a Thold class (+ re-alert flag) to a per-event silent key.
+ *
+ * @param string $class
+ * @param bool   $is_realert
+ * @return string
+ */
+function tgthold_thold_silent_event_key($class, $is_realert = false) {
+	if ($is_realert) {
+		return 'realert';
+	}
+
+	switch ($class) {
+		case 'alert':
+		case 'blalert':
+			return 'alert';
+		case 'warn':
+		case 'alert2warn':
+			return 'warn';
+		case 'alert2normal':
+		case 'warn2normal':
+		case 'blnormal':
+			return 'normal';
+		default:
+			return 'alert';
+	}
+}
+
+/**
+ * Whether disable_notification should be set for a specific event.
+ *
+ * @param string     $event_key alert|warn|normal|device_down|device_up|realert
+ * @param array|null $cfg
+ * @return bool
+ */
+function tgthold_resolve_disable_notification($event_key, $cfg = null) {
+	if ($cfg === null) {
+		$cfg = tgthold_get_config();
+	}
+
+	$mode = 'default';
+	if (isset($cfg['silent_event'][$event_key])) {
+		$mode = $cfg['silent_event'][$event_key];
+	}
+
+	if ($mode === 'silent') {
+		return true;
+	}
+	if ($mode === 'sound') {
+		return false;
+	}
+
+	return !empty($cfg['disable_notification']);
+}
+
+/**
+ * Clone config with disable_notification resolved for one event.
+ *
+ * @param array  $cfg
+ * @param string $event_key
+ * @return array
+ */
+function tgthold_cfg_for_event($cfg, $event_key) {
+	$send_cfg = $cfg;
+	$send_cfg['disable_notification'] = tgthold_resolve_disable_notification($event_key, $cfg);
+
+	return $send_cfg;
+}
+
+/**
  * Sample placeholder values for template preview / test send.
  *
  * @return array
@@ -372,7 +481,7 @@ function tgthold_curl_apply_proxy($ch, $cfg) {
 }
 
 /**
- * Low-level Telegram Bot API call.
+ * Single Telegram Bot API attempt (no retries).
  *
  * @param string $method
  * @param array  $params
@@ -381,18 +490,20 @@ function tgthold_curl_apply_proxy($ch, $cfg) {
  * @param string|null $file_path
  * @param string|null $file_mime
  * @param string|null $file_name
- * @return array{ok:bool, description:string, result:mixed, http_code:int}
+ * @return array{ok:bool, description:string, result:mixed, http_code:int, error_code:int, retry_after:int}
  */
-function tgthold_api_request($method, $params, $cfg = null, $file_field = null, $file_path = null, $file_mime = null, $file_name = null) {
+function tgthold_api_request_once($method, $params, $cfg = null, $file_field = null, $file_path = null, $file_mime = null, $file_name = null) {
 	if ($cfg === null) {
 		$cfg = tgthold_get_config();
 	}
 
 	$result = array(
-		'ok'          => false,
-		'description' => '',
-		'result'      => null,
-		'http_code'   => 0,
+		'ok'           => false,
+		'description'  => '',
+		'result'       => null,
+		'http_code'    => 0,
+		'error_code'   => 0,
+		'retry_after'  => 0,
 	);
 
 	if ($cfg['bot_token'] === '') {
@@ -444,26 +555,145 @@ function tgthold_api_request($method, $params, $cfg = null, $file_field = null, 
 
 	if ($errno) {
 		$result['description'] = 'cURL error ' . $errno . ': ' . $error;
-		cacti_log('WARNING: TgThold API ' . $method . ' failed: ' . $result['description'], false, 'TGTHOLD');
 		return $result;
 	}
 
 	$decoded = json_decode($body, true);
 	if (!is_array($decoded)) {
 		$result['description'] = 'Invalid JSON from Telegram (HTTP ' . $code . ').';
-		cacti_log('WARNING: TgThold API ' . $method . ' invalid JSON: ' . substr((string) $body, 0, 200), false, 'TGTHOLD');
 		return $result;
 	}
 
 	$result['ok']          = !empty($decoded['ok']);
 	$result['description'] = isset($decoded['description']) ? $decoded['description'] : '';
 	$result['result']      = isset($decoded['result']) ? $decoded['result'] : null;
+	$result['error_code']  = isset($decoded['error_code']) ? (int) $decoded['error_code'] : 0;
 
-	if (!$result['ok']) {
-		cacti_log('WARNING: TgThold API ' . $method . ' rejected: ' . $result['description'], false, 'TGTHOLD');
+	if (isset($decoded['parameters']['retry_after'])) {
+		$result['retry_after'] = (int) $decoded['parameters']['retry_after'];
 	}
 
 	return $result;
+}
+
+/**
+ * Whether a failed API response is worth retrying.
+ *
+ * @param array $result
+ * @return bool
+ */
+function tgthold_api_should_retry($result) {
+	if (!empty($result['ok'])) {
+		return false;
+	}
+
+	if ($result['description'] === 'Bot token is not configured.'
+		|| $result['description'] === 'PHP cURL extension is required.') {
+		return false;
+	}
+
+	if (strpos($result['description'], 'cURL error') === 0) {
+		return true;
+	}
+
+	$http = (int) $result['http_code'];
+	if (in_array($http, array(429, 500, 502, 503, 504), true)) {
+		return true;
+	}
+
+	if (strpos($result['description'], 'Invalid JSON from Telegram') === 0 && ($http >= 500 || $http === 0)) {
+		return true;
+	}
+
+	$error_code = isset($result['error_code']) ? (int) $result['error_code'] : 0;
+	if ($error_code === 429 || $error_code >= 500) {
+		return true;
+	}
+
+	if (!$result['ok'] && $http >= 500) {
+		return true;
+	}
+
+	return false;
+}
+
+/**
+ * Pause before the next API retry (seconds).
+ *
+ * @param array $result
+ * @param int   $attempt failed attempt number (1-based)
+ * @return int
+ */
+function tgthold_api_retry_delay($result, $attempt) {
+	if (!empty($result['retry_after']) && (int) $result['retry_after'] > 0) {
+		return min(60, (int) $result['retry_after']);
+	}
+
+	return min(10, 2 * max(1, (int) $attempt));
+}
+
+/**
+ * Low-level Telegram Bot API call with optional retries.
+ *
+ * @param string $method
+ * @param array  $params
+ * @param array|null $cfg
+ * @param string|null $file_field
+ * @param string|null $file_path
+ * @param string|null $file_mime
+ * @param string|null $file_name
+ * @return array{ok:bool, description:string, result:mixed, http_code:int, error_code:int, retry_after:int}
+ */
+function tgthold_api_request($method, $params, $cfg = null, $file_field = null, $file_path = null, $file_mime = null, $file_name = null) {
+	if ($cfg === null) {
+		$cfg = tgthold_get_config();
+	}
+
+	$max_retries = 0;
+	if (!empty($cfg['api_retry_enabled'])) {
+		$max_retries = isset($cfg['api_retry_count']) ? (int) $cfg['api_retry_count'] : 2;
+		if ($max_retries < 1) {
+			$max_retries = 1;
+		} elseif ($max_retries > 5) {
+			$max_retries = 5;
+		}
+	}
+
+	$total_attempts = 1 + $max_retries;
+	$last = null;
+
+	for ($attempt = 1; $attempt <= $total_attempts; $attempt++) {
+		$last = tgthold_api_request_once($method, $params, $cfg, $file_field, $file_path, $file_mime, $file_name);
+
+		if (!empty($last['ok'])) {
+			if ($attempt > 1) {
+				cacti_log('TgThold API ' . $method . ' succeeded on attempt ' . $attempt . '/' . $total_attempts, false, 'TGTHOLD');
+			}
+			return $last;
+		}
+
+		$can_retry = ($attempt < $total_attempts) && tgthold_api_should_retry($last);
+		if (!$can_retry) {
+			break;
+		}
+
+		$delay = tgthold_api_retry_delay($last, $attempt);
+		cacti_log(
+			'WARNING: TgThold API ' . $method . ' attempt ' . $attempt . '/' . $total_attempts
+			. ' failed (' . $last['description'] . '), retry in ' . $delay . 's',
+			false,
+			'TGTHOLD'
+		);
+		sleep($delay);
+	}
+
+	if (!empty($last['ok'])) {
+		return $last;
+	}
+
+	cacti_log('WARNING: TgThold API ' . $method . ' failed: ' . $last['description'], false, 'TGTHOLD');
+
+	return $last;
 }
 
 /**
@@ -548,6 +778,89 @@ function tgthold_apply_template($template, $vars, $parse_mode) {
 	$text = trim(implode("\n", $out));
 
 	return $text;
+}
+
+/**
+ * Emoji prefix for a Thold threshold event.
+ *
+ * @param string $class thold class
+ * @param bool   $is_realert repeat alert
+ * @return string empty or single emoji + space is added by caller
+ */
+function tgthold_thold_event_emoji($class, $is_realert = false) {
+	if ($is_realert) {
+		return '🔁';
+	}
+
+	switch ($class) {
+		case 'alert':
+		case 'blalert':
+		case 'alert2warn':
+			return '🔴';
+		case 'warn':
+			return '⚠️';
+		case 'alert2normal':
+		case 'warn2normal':
+		case 'blnormal':
+			return '🟢';
+		default:
+			return '';
+	}
+}
+
+/**
+ * Emoji prefix for a device up/down event.
+ *
+ * @param string $status DOWN|RECOVERING|UP
+ * @return string
+ */
+function tgthold_device_event_emoji($status) {
+	$status = strtoupper((string) $status);
+
+	if ($status === 'DOWN') {
+		return '🔴';
+	}
+	if ($status === 'RECOVERING' || $status === 'UP') {
+		return '🟢';
+	}
+
+	return '';
+}
+
+/**
+ * Prepend an event emoji to a rendered message when enabled in settings.
+ *
+ * @param string $text
+ * @param string $emoji
+ * @param array|null $cfg
+ * @return string
+ */
+function tgthold_prepend_event_emoji($text, $emoji, $cfg = null) {
+	if ($cfg === null) {
+		$cfg = tgthold_get_config();
+	}
+
+	$emoji = (string) $emoji;
+	if ($emoji === '' || empty($cfg['use_emoji'])) {
+		return $text;
+	}
+
+	return $emoji . ' ' . ltrim((string) $text);
+}
+
+/**
+ * Render a template and optionally prepend the event emoji.
+ *
+ * @param string $template
+ * @param array  $vars
+ * @param array  $cfg
+ * @param string $emoji
+ * @return string
+ */
+function tgthold_format_notification($template, $vars, $cfg, $emoji = '') {
+	$text = tgthold_apply_template($template, $vars, $cfg['parse_mode']);
+
+	return tgthold_prepend_event_emoji($text, $emoji, $cfg);
 }
 
 /**

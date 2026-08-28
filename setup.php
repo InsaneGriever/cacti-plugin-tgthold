@@ -109,6 +109,8 @@ function tgthold_set_default_options() {
 		'tgthold_api_base'          => 'https://api.telegram.org',
 		'tgthold_parse_mode'        => 'HTML',
 		'tgthold_timeout'           => '15',
+		'tgthold_api_retry'         => '',
+		'tgthold_api_retry_count'   => '2',
 		'tgthold_proxy_type'        => 'none',
 		'tgthold_silent_mode'           => 'off',
 		'tgthold_silent_start'          => '22:00',
@@ -124,11 +126,18 @@ function tgthold_set_default_options() {
 		'tgthold_graph_timespan'        => '0',
 		'tgthold_template_thold'        => tgthold_default_template_thold(),
 		'tgthold_template_device'       => tgthold_default_template_device(),
+		'tgthold_use_emoji'             => 'on',
 		'tgthold_event_alert'       => 'on',
 		'tgthold_event_warn'        => 'on',
 		'tgthold_event_normal'      => 'on',
 		'tgthold_event_device_down' => 'on',
 		'tgthold_event_device_up'   => 'on',
+		'tgthold_silent_event_alert'       => 'default',
+		'tgthold_silent_event_warn'        => 'default',
+		'tgthold_silent_event_normal'      => 'default',
+		'tgthold_silent_event_device_down' => 'default',
+		'tgthold_silent_event_device_up'   => 'default',
+		'tgthold_silent_event_realert'     => 'default',
 	);
 
 	foreach ($defaults as $name => $value) {
@@ -173,6 +182,15 @@ function plugin_tgthold_upgrade() {
 		'tgthold_graph_timespan'  => '0',
 		'tgthold_template_thold'  => tgthold_default_template_thold(),
 		'tgthold_template_device' => tgthold_default_template_device(),
+		'tgthold_use_emoji'       => 'on',
+		'tgthold_silent_event_alert'       => 'default',
+		'tgthold_silent_event_warn'        => 'default',
+		'tgthold_silent_event_normal'      => 'default',
+		'tgthold_silent_event_device_down' => 'default',
+		'tgthold_silent_event_device_up'   => 'default',
+		'tgthold_silent_event_realert'     => 'default',
+		'tgthold_api_retry'         => '',
+		'tgthold_api_retry_count'   => '2',
 	);
 
 	foreach ($extras as $name => $value) {
