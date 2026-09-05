@@ -1,6 +1,6 @@
 # TgThold — Telegram notifications for Cacti Thold
 
-**Version 1.0.3**
+**Version 1.0.4**
 
 Plugin `tgthold` sends **Thold** events to Telegram: threshold alerts, warnings, and restorals, plus device down / recovering.
 
@@ -24,6 +24,7 @@ Hooks: `thold_action`, `thold_device_down`, `thold_device_recovering`.
 - Optional emoji prefix per event type (🔴/⚠️/🟢/🔁)
 - Per-event silent mode (follow global / always silent / always with sound)
 - Optional API retry on transient Telegram/proxy errors (1–5 retries)
+- Dedicated Telegram Log (DB) with enable/disable and retention; optional mirror to cacti.log
 - Settings tab: **Telegram**
 
 ## Installation
@@ -109,7 +110,20 @@ Example: set **Threshold Warnings** to *Always silent* and **Threshold Alerts** 
 
 Not retried: invalid bot token, wrong chat ID, bot blocked, permission errors, bad HTML/Markdown in the message.
 
-**API Retry Count** (1–5) is the number of retries after the first failed attempt. Each retry is logged to the Cacti log with facility `TGTHOLD`.
+**API Retry Count** (1–5) is the number of retries after the first failed attempt. Retries are recorded in the Telegram Log (and optionally in `cacti.log` if mirroring is enabled).
+
+## Plugin log
+
+TgThold keeps its own delivery log (similar to Thold’s Threshold Log), not a separate log file:
+
+- **Console → Configuration → Telegram Log** — filter by status / event type, clear log
+- **Settings → Telegram → Logging**:
+  - **Enable Plugin Log** — store events in the DB (default: on)
+  - **Also Write to Cacti Log** — mirror to `cacti.log` with facility `TGTHOLD` (default: off)
+  - **Log Successful Sends** — also record OK deliveries (default: off; failures/retries always when plugin log is on)
+  - **Log Retention (days)** — old rows are pruned by the poller (default: 31)
+
+Logged: sendMessage / sendPhoto results, graph render failures, photo→text fallback, API retries.
 
 ## Silent schedule
 
@@ -136,7 +150,7 @@ Host and port are required when a proxy is enabled. Username/password are option
 
 ## Logs
 
-Messages are written to the Cacti log with facility `TGTHOLD`.
+Delivery and API events go to **Telegram Log** (see Plugin log above). Optional mirror to the Cacti log uses facility `TGTHOLD`.
 
 ## License
 

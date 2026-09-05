@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.4
+
+- Plugin delivery log (like Thold Threshold Log): table `plugin_tgthold_log`, Console → Configuration → Telegram Log
+- Settings: Enable Plugin Log, Also Write to Cacti Log, Log Successful Sends, retention days
+- Logs sendPhoto/sendMessage results, graph render failures, API retries; poller prunes old rows
+
 ## 1.0.3
 
 - Optional API retry on transient errors (network, HTTP 5xx, 429): enable/disable and retry count 1–5 (Settings → Telegram)

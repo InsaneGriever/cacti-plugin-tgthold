@@ -5,6 +5,8 @@
  +-------------------------------------------------------------------------+
 */
 
+include_once(dirname(__FILE__) . '/log.php');
+
 /**
  * Read plugin settings into a normalized array.
  *
@@ -667,7 +669,11 @@ function tgthold_api_request($method, $params, $cfg = null, $file_field = null, 
 
 		if (!empty($last['ok'])) {
 			if ($attempt > 1) {
-				cacti_log('TgThold API ' . $method . ' succeeded on attempt ' . $attempt . '/' . $total_attempts, false, 'TGTHOLD');
+				tgthold_log(
+					'API ' . $method . ' succeeded on attempt ' . $attempt . '/' . $total_attempts,
+					'ok',
+					array('event_type' => 'api', 'method' => $method, 'http_code' => isset($last['http_code']) ? (int) $last['http_code'] : 0)
+				);
 			}
 			return $last;
 		}
@@ -678,11 +684,11 @@ function tgthold_api_request($method, $params, $cfg = null, $file_field = null, 
 		}
 
 		$delay = tgthold_api_retry_delay($last, $attempt);
-		cacti_log(
-			'WARNING: TgThold API ' . $method . ' attempt ' . $attempt . '/' . $total_attempts
+		tgthold_log(
+			'API ' . $method . ' attempt ' . $attempt . '/' . $total_attempts
 			. ' failed (' . $last['description'] . '), retry in ' . $delay . 's',
-			false,
-			'TGTHOLD'
+			'warn',
+			array('event_type' => 'api', 'method' => $method, 'http_code' => isset($last['http_code']) ? (int) $last['http_code'] : 0)
 		);
 		sleep($delay);
 	}
@@ -691,7 +697,11 @@ function tgthold_api_request($method, $params, $cfg = null, $file_field = null, 
 		return $last;
 	}
 
-	cacti_log('WARNING: TgThold API ' . $method . ' failed: ' . $last['description'], false, 'TGTHOLD');
+	tgthold_log(
+		'API ' . $method . ' failed: ' . $last['description'],
+		'fail',
+		array('event_type' => 'api', 'method' => $method, 'http_code' => isset($last['http_code']) ? (int) $last['http_code'] : 0)
+	);
 
 	return $last;
 }

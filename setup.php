@@ -18,7 +18,10 @@
 function plugin_tgthold_install() {
 	// Must call api_plugin_register_* from a function whose name matches
 	// /(install|upgrade|setup)/i — Cacti 1.2.x rejects other entry points.
+	include_once(dirname(__FILE__) . '/include/database.php');
+
 	tgthold_setup_hooks();
+	tgthold_setup_database();
 
 	api_plugin_register_realm('tgthold', 'tgthold.php', __('Test Telegram Notifications', 'tgthold'), 1);
 
@@ -46,6 +49,7 @@ function tgthold_setup_hooks() {
 	api_plugin_register_hook('tgthold', 'thold_action', 'tgthold_thold_action', 'lib/notify.php');
 	api_plugin_register_hook('tgthold', 'thold_device_down', 'tgthold_device_down', 'lib/notify.php');
 	api_plugin_register_hook('tgthold', 'thold_device_recovering', 'tgthold_device_recovering', 'lib/notify.php');
+	api_plugin_register_hook('tgthold', 'poller_bottom', 'tgthold_poller_bottom', 'include/database.php');
 }
 
 /**
@@ -63,6 +67,7 @@ function tgthold_required_hooks() {
 		'thold_action',
 		'thold_device_down',
 		'thold_device_recovering',
+		'poller_bottom',
 	);
 }
 
@@ -82,7 +87,8 @@ function tgthold_assert_hooks() {
 		);
 		if (!$exists) {
 			$ok = false;
-			cacti_log('WARNING: TgThold hook missing after register: ' . $hook, false, 'TGTHOLD');
+			include_once(dirname(__FILE__) . '/lib/log.php');
+			tgthold_log('WARNING: TgThold hook missing after register: ' . $hook, 'warn', array('event_type' => 'install'), true);
 		}
 	}
 
@@ -138,6 +144,10 @@ function tgthold_set_default_options() {
 		'tgthold_silent_event_device_down' => 'default',
 		'tgthold_silent_event_device_up'   => 'default',
 		'tgthold_silent_event_realert'     => 'default',
+		'tgthold_log_enabled'       => 'on',
+		'tgthold_log_cacti'         => '',
+		'tgthold_log_success'       => '',
+		'tgthold_log_storage'       => '31',
 	);
 
 	foreach ($defaults as $name => $value) {
@@ -151,6 +161,8 @@ function tgthold_set_default_options() {
 }
 
 function plugin_tgthold_uninstall() {
+	db_execute('DROP TABLE IF EXISTS plugin_tgthold_log');
+
 	return true;
 }
 
@@ -162,8 +174,10 @@ function plugin_tgthold_check_config() {
 
 function plugin_tgthold_upgrade() {
 	include_once(dirname(__FILE__) . '/include/settings.php');
+	include_once(dirname(__FILE__) . '/include/database.php');
 
 	tgthold_setup_hooks();
+	tgthold_setup_database();
 	tgthold_set_default_options();
 
 	// New options introduced after 1.0.0
@@ -191,6 +205,10 @@ function plugin_tgthold_upgrade() {
 		'tgthold_silent_event_realert'     => 'default',
 		'tgthold_api_retry'         => '',
 		'tgthold_api_retry_count'   => '2',
+		'tgthold_log_enabled'       => 'on',
+		'tgthold_log_cacti'         => '',
+		'tgthold_log_success'       => '',
+		'tgthold_log_storage'       => '31',
 	);
 
 	foreach ($extras as $name => $value) {

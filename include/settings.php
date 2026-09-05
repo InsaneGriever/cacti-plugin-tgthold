@@ -9,6 +9,7 @@ function tgthold_config_arrays() {
 	global $menu;
 
 	$menu[__('Configuration')]['plugins/tgthold/tgthold.php'] = __('Telegram Test', 'tgthold');
+	$menu[__('Configuration')]['plugins/tgthold/tgthold.php?action=log'] = __('Telegram Log', 'tgthold');
 }
 
 /**
@@ -419,6 +420,37 @@ function tgthold_config_settings() {
 			'value'         => __('Send Test Message', 'tgthold'),
 			'on_click'      => 'tgtholdGotoTest()',
 		),
+
+		'tgthold_logging_header' => array(
+			'friendly_name' => __('Logging', 'tgthold'),
+			'method'        => 'spacer',
+		),
+		'tgthold_log_enabled' => array(
+			'friendly_name' => __('Enable Plugin Log', 'tgthold'),
+			'description'   => __('Store Telegram delivery and API events in the TgThold log (Console → Configuration → Telegram Log). Similar to the Thold Threshold Log.', 'tgthold'),
+			'method'        => 'checkbox',
+			'default'       => 'on',
+		),
+		'tgthold_log_cacti' => array(
+			'friendly_name' => __('Also Write to Cacti Log', 'tgthold'),
+			'description'   => __('Mirror TgThold log messages to cacti.log with facility TGTHOLD. Leave off to keep the main Cacti log clean.', 'tgthold'),
+			'method'        => 'checkbox',
+			'default'       => '',
+		),
+		'tgthold_log_success' => array(
+			'friendly_name' => __('Log Successful Sends', 'tgthold'),
+			'description'   => __('When enabled, successful deliveries are logged. When disabled, only failures, warnings, and retries are recorded.', 'tgthold'),
+			'method'        => 'checkbox',
+			'default'       => '',
+		),
+		'tgthold_log_storage' => array(
+			'friendly_name' => __('Log Retention (days)', 'tgthold'),
+			'description'   => __('Delete plugin log entries older than this many days. Cleanup runs from the poller.', 'tgthold'),
+			'method'        => 'textbox',
+			'max_length'    => 4,
+			'size'          => '6',
+			'default'       => '31',
+		),
 	);
 }
 
@@ -478,6 +510,20 @@ function tgthold_draw_navigation_text($nav) {
 		'title'   => __('Telegram Test', 'tgthold'),
 		'mapping' => 'index.php:,tgthold.php:',
 		'url'     => 'plugins/tgthold/tgthold.php',
+		'level'   => '2'
+	);
+
+	$nav['tgthold.php:log'] = array(
+		'title'   => __('Telegram Log', 'tgthold'),
+		'mapping' => 'index.php:',
+		'url'     => 'plugins/tgthold/tgthold.php?action=log',
+		'level'   => '1'
+	);
+
+	$nav['tgthold.php:clearlog'] = array(
+		'title'   => __('Telegram Log', 'tgthold'),
+		'mapping' => 'index.php:,tgthold.php:log',
+		'url'     => 'plugins/tgthold/tgthold.php?action=log',
 		'level'   => '2'
 	);
 
