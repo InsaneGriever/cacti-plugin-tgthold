@@ -16,21 +16,9 @@
 */
 
 function plugin_tgthold_install() {
-	// Must call api_plugin_register_* from a function whose name matches
-	// /(install|upgrade|setup)/i — Cacti 1.2.x rejects other entry points.
-	include_once(dirname(__FILE__) . '/include/database.php');
+	api_plugin_register_realm('tgthold', 'tgthold.php', __('Test Telegram Notifications', 'tgthold'), true);
 
-	tgthold_setup_hooks();
-	tgthold_setup_database();
-
-	api_plugin_register_realm('tgthold', 'tgthold.php', __('Test Telegram Notifications', 'tgthold'), 1);
-
-	tgthold_set_default_options();
-
-	// Ensure hooks were actually written (empty hooks = no Settings tab / menu)
-	tgthold_assert_hooks();
-
-	return true;
+	return tgthold_ensure_setup();
 }
 
 /**
@@ -72,13 +60,11 @@ function tgthold_required_hooks() {
 }
 
 /**
- * Re-register missing hooks; enable them when the plugin is enabled.
+ * Check that Cacti registered each required hook.
  *
  * @return bool true if all required hooks exist
  */
 function tgthold_assert_hooks() {
-	tgthold_setup_hooks();
-
 	$ok = true;
 	foreach (tgthold_required_hooks() as $hook) {
 		$exists = db_fetch_cell_prepared(
@@ -92,24 +78,14 @@ function tgthold_assert_hooks() {
 		}
 	}
 
-	if (function_exists('api_plugin_is_enabled') && api_plugin_is_enabled('tgthold') && function_exists('api_plugin_enable_hooks')) {
-		api_plugin_enable_hooks('tgthold');
-	}
-
 	return $ok;
 }
 
-/**
- * Seed settings that should be on by default after install.
- * Runs once; does not re-enable options the admin later turned off.
- */
+/** Seed settings that have no saved value. */
 function tgthold_set_default_options() {
-	$marker = db_fetch_cell_prepared('SELECT value FROM settings WHERE name = ?', array('tgthold_defaults_applied'));
-	if ($marker !== false && $marker !== null && $marker !== '') {
-		return;
-	}
+	require_once __DIR__ . '/include/settings.php';
 
-	include_once(dirname(__FILE__) . '/include/settings.php');
+	$silent_mode = read_config_option('tgthold_disable_notification') === 'on' ? 'always' : 'off';
 
 	$defaults = array(
 		'tgthold_api_base'          => 'https://api.telegram.org',
@@ -118,7 +94,7 @@ function tgthold_set_default_options() {
 		'tgthold_api_retry'         => '',
 		'tgthold_api_retry_count'   => '2',
 		'tgthold_proxy_type'        => 'none',
-		'tgthold_silent_mode'           => 'off',
+		'tgthold_silent_mode'           => $silent_mode,
 		'tgthold_silent_start'          => '22:00',
 		'tgthold_silent_end'            => '07:00',
 		'tgthold_silent_day_1'          => 'on',
@@ -156,85 +132,103 @@ function tgthold_set_default_options() {
 			set_config_option($name, $value);
 		}
 	}
-
-	set_config_option('tgthold_defaults_applied', '1');
 }
 
 function plugin_tgthold_uninstall() {
-	db_execute('DROP TABLE IF EXISTS plugin_tgthold_log');
+	db_execute('DROP TABLE IF EXISTS plugin_tgthold_log, plugin_tgthold_queue');
+	db_execute_prepared('DELETE FROM settings WHERE name IN (?, ?, ?, ?, ?)', array(
+		'tgthold_schema_version', 'tgthold_delivery_paused_until', 'tgthold_updates_cursor',
+		'tgthold_commands_enabled', 'tgthold_command_chats',
+	));
 
 	return true;
 }
 
 function plugin_tgthold_check_config() {
-	tgthold_assert_hooks();
+	return tgthold_ensure_setup();
+}
 
-	return true;
+/** Cacti calls check_config and config_arrays, so upgrades also work with 1.2.17. */
+function tgthold_ensure_setup() {
+	static $checked = null;
+	if ($checked !== null) {
+		return $checked;
+	}
+
+	$version = plugin_tgthold_version()['version'];
+	$checked = false;
+	if ((string) read_config_option('tgthold_schema_version') === $version) {
+		$checked = true;
+	} else {
+		$checked = plugin_tgthold_upgrade();
+	}
+
+	return $checked;
 }
 
 function plugin_tgthold_upgrade() {
-	include_once(dirname(__FILE__) . '/include/settings.php');
-	include_once(dirname(__FILE__) . '/include/database.php');
+	require_once __DIR__ . '/include/database.php';
 
-	tgthold_setup_hooks();
-	tgthold_setup_database();
-	tgthold_set_default_options();
-
-	// New options introduced after 1.0.0
-	$extras = array(
-		'tgthold_silent_mode'     => 'off',
-		'tgthold_silent_start'    => '22:00',
-		'tgthold_silent_end'      => '07:00',
-		'tgthold_silent_day_1'    => 'on',
-		'tgthold_silent_day_2'    => 'on',
-		'tgthold_silent_day_3'    => 'on',
-		'tgthold_silent_day_4'    => 'on',
-		'tgthold_silent_day_5'    => 'on',
-		'tgthold_silent_day_6'    => 'on',
-		'tgthold_silent_day_7'    => 'on',
-		'tgthold_graph_theme'     => 'light',
-		'tgthold_graph_timespan'  => '0',
-		'tgthold_template_thold'  => tgthold_default_template_thold(),
-		'tgthold_template_device' => tgthold_default_template_device(),
-		'tgthold_use_emoji'       => 'on',
-		'tgthold_silent_event_alert'       => 'default',
-		'tgthold_silent_event_warn'        => 'default',
-		'tgthold_silent_event_normal'      => 'default',
-		'tgthold_silent_event_device_down' => 'default',
-		'tgthold_silent_event_device_up'   => 'default',
-		'tgthold_silent_event_realert'     => 'default',
-		'tgthold_api_retry'         => '',
-		'tgthold_api_retry_count'   => '2',
-		'tgthold_log_enabled'       => 'on',
-		'tgthold_log_cacti'         => '',
-		'tgthold_log_success'       => '',
-		'tgthold_log_storage'       => '31',
-	);
-
-	foreach ($extras as $name => $value) {
-		$current = db_fetch_cell_prepared('SELECT value FROM settings WHERE name = ?', array($name));
-		if ($current === false || $current === null) {
-			set_config_option($name, $value);
-		}
+	if ((int) db_fetch_cell("SELECT GET_LOCK(CONCAT('tgthold.setup.', MD5(DATABASE())), 5)") !== 1) {
+		return false;
 	}
 
-	// Migrate legacy silent checkbox → mode
-	$mode = db_fetch_cell_prepared('SELECT value FROM settings WHERE name = ?', array('tgthold_silent_mode'));
-	if ($mode === false || $mode === null || $mode === '') {
-		if (read_config_option('tgthold_disable_notification') == 'on') {
-			set_config_option('tgthold_silent_mode', 'always');
+	try {
+		$version = plugin_tgthold_version()['version'];
+		if ((string) read_config_option('tgthold_schema_version', true) === $version) {
+			return true;
+		}
+
+		if (!tgthold_setup_database()) {
+			cacti_log('Could not create TgThold database tables.', false, 'TGTHOLD');
+			return false;
+		}
+
+		tgthold_set_default_options();
+		tgthold_setup_hooks();
+		if (api_plugin_is_enabled('tgthold')) {
+			api_plugin_enable_hooks('tgthold');
 		} else {
-			set_config_option('tgthold_silent_mode', 'off');
+			api_plugin_disable_hooks('tgthold');
 		}
+		if (!tgthold_assert_hooks() || !tgthold_setup_log_realm()) {
+			return false;
+		}
+
+		if (!db_execute_prepared('UPDATE plugin_config SET version = ? WHERE directory = ?', array($version, 'tgthold'))) {
+			return false;
+		}
+		return db_execute_prepared('REPLACE INTO settings (name, value) VALUES (?, ?)', array('tgthold_schema_version', $version));
+	} finally {
+		db_fetch_cell("SELECT RELEASE_LOCK(CONCAT('tgthold.setup.', MD5(DATABASE())))");
+	}
+}
+
+function tgthold_setup_log_realm() {
+	$file = 'tgthold_clear_log.php';
+	$realm = db_fetch_cell_prepared('SELECT id FROM plugin_realms WHERE plugin = ? AND file = ?', array('tgthold', $file));
+	if ($realm) {
+		return true;
 	}
 
+	// Grant the configured Cacti administrator access. The current visitor can
+	// trigger a migration, so do not grant them the realm during registration.
+	api_plugin_register_realm('tgthold', $file, __('Clear Telegram Log', 'tgthold'), false);
+	$realm = db_fetch_cell_prepared('SELECT id FROM plugin_realms WHERE plugin = ? AND file = ?', array('tgthold', $file));
+	if (!$realm) {
+		return false;
+	}
+
+	$admin = db_fetch_cell_prepared('SELECT value FROM settings WHERE name = ?', array('admin_user'));
+	$admin_id = $admin === false || $admin === null ? 1 : (int) $admin;
+	if ($admin_id > 0) {
+		return db_execute_prepared('INSERT IGNORE INTO user_auth_realm (user_id, realm_id) VALUES (?, ?)', array($admin_id, $realm + 100));
+	}
 	return true;
 }
 
 function plugin_tgthold_version() {
-	global $config;
-
-	$info = parse_ini_file($config['base_path'] . '/plugins/tgthold/INFO', true);
+	$info = parse_ini_file(__DIR__ . '/INFO', true);
 
 	return $info['info'];
 }

@@ -1,6 +1,6 @@
 # TgThold — Telegram notifications for Cacti Thold
 
-**Version 1.0.4**
+**Version 1.0.5**
 
 Plugin `tgthold` sends **Thold** events to Telegram: threshold alerts, warnings, and restorals, plus device down / recovering.
 
@@ -11,7 +11,7 @@ Hooks: `thold_action`, `thold_device_down`, `thold_device_recovering`.
 ## Features
 
 - Declared dependency on **thold** (`requires` in INFO): install Thold first; Thold cannot be uninstalled while TgThold is installed
-- Bot token and multiple chat IDs (token and proxy password are never shown in HTML)
+- Bot token and multiple chat or topic destinations, with routes per event type (token and proxy password are never shown in HTML)
 - Proxy: HTTP / HTTPS / SOCKS5 / SOCKS5h, with optional authentication
 - Custom Telegram API base URL
 - Editable message templates (threshold / device)
@@ -23,7 +23,8 @@ Hooks: `thold_action`, `thold_device_down`, `thold_device_recovering`.
 - Test page with template preview (Console → Configuration → Telegram Test)
 - Optional emoji prefix per event type (🔴/⚠️/🟢/🔁)
 - Per-event silent mode (follow global / always silent / always with sound)
-- Optional API retry on transient Telegram/proxy errors (1–5 retries)
+- Background delivery queue with optional retries on transient Telegram/proxy errors (1–5 retries)
+- Optional read-only Telegram commands for down devices and active thresholds with graph images
 - Dedicated Telegram Log (DB) with enable/disable and retention; optional mirror to cacti.log
 - Settings tab: **Telegram**
 
@@ -34,7 +35,7 @@ Hooks: `thold_action`, `thold_device_down`, `thold_device_recovering`.
 2. Extract the release archive into Cacti plugins (directory name must be `tgthold`):
 
    ```bash
-   tar -xzf tgthold-1.0.0.tar.gz -C /var/www/html/cacti/plugins/
+   tar -xzf tgthold-1.0.5.tar.gz -C /var/www/html/cacti/plugins/
    chown -R www-data:www-data /var/www/html/cacti/plugins/tgthold
    ```
 
@@ -49,8 +50,41 @@ Hooks: `thold_action`, `thold_device_down`, `thold_device_recovering`.
 
 4. **Settings → Telegram**: set bot token, chat IDs, and optionally proxy, templates, and Public Cacti URL.
 
-5. Test: **Configuration → Telegram Test**, or the button on the Settings tab.
+5. Open **Configuration → Telegram Test**, select a destination route and send a test message.
 
+When upgrading an existing installation, replace the plugin files. TgThold creates any missing tables and registers the worker hook automatically when Cacti loads the plugin. Existing settings and log entries are preserved. **Clear Telegram Log** is a separate Cacti permission, granted to the configured primary administrator on upgrade.
+
+## Notification routes
+
+Each destination is a numeric chat ID or `@username`. To deliver to a Telegram forum topic, append `:topic_id` to the chat ID. Separate multiple destinations with commas, for example `-1001111111111, -1002222222222:42`.
+
+Set **Chat IDs** as the default list, then fill in **Settings → Telegram → Notification Routes** for the events that need separate destinations.
+
+| Route | Example |
+|---|---|
+| Threshold Alerts | `-1001111111111` for the on-call group |
+| Threshold Warnings | `-1002222222222:42` for the monitoring topic |
+| Threshold Restorals | `-1002222222222:42` for the same topic |
+| Device Down / Recovering | Separate fields for each event |
+| Repeat Alerts and Warnings | The original threshold route when left blank |
+
+An event route replaces the default destination list, so include any default destinations that should also receive that event. Blank event routes inherit **Chat IDs**. Repeat notifications inherit their underlying alert or warning route when the repeat field is blank. Event switches and silent settings still apply. The test page shows the resolved destinations for the selected route.
+
+## Telegram commands
+
+In **Settings → Telegram → Telegram Commands**, turn on **Enable Telegram Commands** and enter numeric IDs under **Authorized Command Chats**. Use `chat_id:topic_id` for a specific Telegram topic. A chat ID without a topic authorizes messages without a topic. **Enable Telegram Notifications** must also be on. Command access is off by default and has its own list of permitted destinations.
+
+| Command | Response |
+|---|---|
+| `/down` | Monitored devices with Cacti status Down. Each entry shows its configured hostname or IP address, the recorded outage start in the Cacti server's time zone, and elapsed downtime. Disabled and recovering devices are excluded. |
+| `/thold` | Up to five active thresholds as regular notifications with the configured message template, latest saved value and a graph image. Further matches appear as a text list with IDs and values. |
+| `/thold 123` | The current notification and graph for active threshold `123`. |
+
+The threshold commands use the latest measurements available to Thold at the time of the request. They include triggered alerts, warnings and baseline alerts. Graphs use the plugin's graph theme and time-span settings. In groups, address the bot as `/down@BotUsername` or `/thold@BotUsername` when Telegram's privacy mode is enabled.
+
+The Cacti poller starts a background task that makes outbound `getUpdates` requests through the configured Bot API endpoint and proxy. Cacti needs no public URL or incoming connection for these commands. Use a bot token dedicated to this plugin or one without another webhook or `getUpdates` consumer.
+
+Replies go to the same authorized chat or topic as the command. Members of an authorized group can request and see monitoring data, independent of their Cacti account permissions. Use a private chat or a trusted operations group. The bot requests forwarding protection for replies.
 
 ## Message templates
 
@@ -100,23 +134,25 @@ Under **Per-Event Silent Mode**, each event type can override that default:
 
 Example: set **Threshold Warnings** to *Always silent* and **Threshold Alerts** to *Always with sound* — warnings are quiet at night, critical alerts still notify audibly.
 
-## API retry
+## Delivery queue and API retry
+
+The Thold hook adds one queue entry per chat and topic. TgThold starts a background PHP worker from the poller, using Cacti's **PHP Binary Path**. Poller runs also resume pending entries after transient failures or worker interruption. Deliveries keep their order within each chat and topic. Recipient, message and silent mode are recorded when the event is queued.
 
 **Retry on API Errors** (off by default) retries only transient failures:
 
 - Network / cURL timeouts and connection errors
-- HTTP 429, 500, 502, 503, 504 (including via proxy)
+- HTTP 429 and 5xx (including via proxy)
 - Invalid JSON when the gateway returns 5xx
 
 Not retried: invalid bot token, wrong chat ID, bot blocked, permission errors, bad HTML/Markdown in the message.
 
-**API Retry Count** (1–5) is the number of retries after the first failed attempt. Retries are recorded in the Telegram Log (and optionally in `cacti.log` if mirroring is enabled).
+**API Retry Count** (1–5) is the number of retries after the first failed attempt. A `429` pauses further requests for the full `retry_after` period. The next worker run can resume once the delay has elapsed. Retries are recorded in the Telegram Log (and optionally in `cacti.log` if mirroring is enabled). A connection timeout can leave the delivery status uncertain. Retrying such a request can produce a duplicate if Telegram accepted the first attempt.
 
 ## Plugin log
 
 TgThold keeps its own delivery log (similar to Thold’s Threshold Log), not a separate log file:
 
-- **Console → Configuration → Telegram Log** — filter by status / event type, clear log
+- **Console → Configuration → Telegram Log** — filter by status or event type. Clearing requires the **Clear Telegram Log** permission.
 - **Settings → Telegram → Logging**:
   - **Enable Plugin Log** — store events in the DB (default: on)
   - **Also Write to Cacti Log** — mirror to `cacti.log` with facility `TGTHOLD` (default: off)
@@ -137,6 +173,8 @@ Enable **Attach Graph Images**, then:
 |---------|--------|
 | Graph Theme | Light (`modern`) / Dark (`dark`) / Auto |
 | Graph Timespan | **From Threshold**, or any Cacti preset (Last Hour, Last Day, Last Week, …) |
+
+TgThold sends a long caption as a separate message and splits oversized text at UTF-8 character boundaries. Text that needs splitting is sent as plain text. If Telegram rejects a graph for a specific destination, TgThold can send text to that destination. Other chats keep their successful graph delivery.
 
 ## Proxy
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.5
+
+- Add event routes for multiple Telegram chats and forum topics.
+- Add opt-in `/down`, `/thold`, and `/thold ID` commands over outbound Telegram polling, with an explicit chat/topic allowlist and normal threshold notifications with current graph images.
+- Show the configured hostname or IP address, outage start time and elapsed downtime in `/down`.
+- Deliver alerts through a background queue with per-destination retries and Telegram rate-limit handling.
+- Keep text intact when splitting long messages and fall back to text per destination when Telegram rejects a graph.
+- Run database migrations when Cacti loads the plugin, including updates from 1.0.3.
+- Use Cacti's POST forms for test messages and log clearing. Log clearing has a separate permission.
+
 ## 1.0.4
 
 - Plugin delivery log (like Thold Threshold Log): table `plugin_tgthold_log`, Console → Configuration → Telegram Log

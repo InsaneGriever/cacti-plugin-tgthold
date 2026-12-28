@@ -5,8 +5,13 @@
  +-------------------------------------------------------------------------+
 */
 
+require_once __DIR__ . '/../lib/routes.php';
+
 function tgthold_config_arrays() {
 	global $menu;
+
+	require_once __DIR__ . '/../setup.php';
+	tgthold_ensure_setup();
 
 	$menu[__('Configuration')]['plugins/tgthold/tgthold.php'] = __('Telegram Test', 'tgthold');
 	$menu[__('Configuration')]['plugins/tgthold/tgthold.php?action=log'] = __('Telegram Log', 'tgthold');
@@ -123,10 +128,12 @@ function tgthold_config_settings() {
 		),
 		'tgthold_chat_ids' => array(
 			'friendly_name' => __('Chat IDs', 'tgthold'),
-			'description'   => __('Comma-separated chat or group IDs. Negative IDs are used for groups/supergroups.', 'tgthold'),
+			'description'   => __('Default destinations. Separate chat IDs or @usernames with commas. Append :topic_id to send to a Telegram topic, for example -1001234567890:42.', 'tgthold'),
 			'method'        => 'textbox',
 			'max_length'    => 512,
 			'size'          => '70',
+			'filter'        => FILTER_CALLBACK,
+			'options'       => array('options' => 'tgthold_validate_destinations'),
 			'default'       => '',
 		),
 		'tgthold_api_base' => array(
@@ -414,10 +421,10 @@ function tgthold_config_settings() {
 			'method'        => 'spacer',
 		),
 		'tgthold_test_button' => array(
-			'friendly_name' => __('Send Test Message', 'tgthold'),
-			'description'   => __('Save settings first, then send a test message. You can also use Console → Configuration → Telegram Test.', 'tgthold'),
+			'friendly_name' => __('Telegram Test', 'tgthold'),
+			'description'   => __('Save settings first, then open Telegram Test and select the route to check.', 'tgthold'),
 			'method'        => 'button',
-			'value'         => __('Send Test Message', 'tgthold'),
+			'value'         => __('Open Telegram Test', 'tgthold'),
 			'on_click'      => 'tgtholdGotoTest()',
 		),
 
@@ -451,6 +458,57 @@ function tgthold_config_settings() {
 			'size'          => '6',
 			'default'       => '31',
 		),
+	);
+
+	$settings['tgthold']['tgthold_routes_header'] = array(
+		'friendly_name' => __('Notification Routes', 'tgthold'),
+		'method'        => 'spacer',
+	);
+	foreach (tgthold_route_labels() as $key => $label) {
+		$settings['tgthold']['tgthold_route_' . $key] = array(
+			'friendly_name' => $label,
+			'description'   => $key === 'realert'
+				? __('Enter chat IDs or chat_id:topic_id pairs. Leave empty to use the original alert or warning route.', 'tgthold')
+				: __('Enter chat IDs or chat_id:topic_id pairs. Leave empty to use the default Chat IDs.', 'tgthold'),
+			'method'        => 'textbox',
+			'max_length'    => 512,
+			'size'          => '70',
+			'filter'        => FILTER_CALLBACK,
+			'options'       => array('options' => 'tgthold_validate_destinations'),
+			'default'       => '',
+		);
+	}
+
+	$settings['tgthold']['tgthold_commands_header'] = array(
+		'friendly_name' => __('Telegram Commands', 'tgthold'),
+		'method'        => 'spacer',
+	);
+	$settings['tgthold']['tgthold_commands_enabled'] = array(
+		'friendly_name' => __('Enable Telegram Commands', 'tgthold'),
+		'description'   => __('Poll Telegram for /down and /thold. Requires Enable Telegram Notifications and at least one authorized chat or topic.', 'tgthold'),
+		'method'        => 'checkbox',
+		'default'       => '',
+	);
+	$settings['tgthold']['tgthold_command_chats'] = array(
+		'friendly_name' => __('Authorized Command Chats', 'tgthold'),
+		'description'   => __('Enter numeric chat IDs or chat_id:topic_id pairs. Members of each listed chat or topic can request and see monitoring data.', 'tgthold'),
+		'method'        => 'textbox',
+		'max_length'    => 512,
+		'size'          => '70',
+		'filter'        => FILTER_CALLBACK,
+		'options'       => array('options' => 'tgthold_validate_command_chats'),
+		'default'       => '',
+	);
+}
+
+function tgthold_route_labels() {
+	return array(
+		'alert'       => __('Threshold Alerts', 'tgthold'),
+		'warn'        => __('Threshold Warnings', 'tgthold'),
+		'normal'      => __('Threshold Restorals', 'tgthold'),
+		'device_down' => __('Device Down', 'tgthold'),
+		'device_up'   => __('Device Recovering', 'tgthold'),
+		'realert'     => __('Repeat Alerts and Warnings', 'tgthold'),
 	);
 }
 
@@ -520,13 +578,6 @@ function tgthold_draw_navigation_text($nav) {
 		'level'   => '1'
 	);
 
-	$nav['tgthold.php:clearlog'] = array(
-		'title'   => __('Telegram Log', 'tgthold'),
-		'mapping' => 'index.php:,tgthold.php:log',
-		'url'     => 'plugins/tgthold/tgthold.php?action=log',
-		'level'   => '2'
-	);
-
 	return $nav;
 }
 
@@ -538,7 +589,7 @@ function tgthold_settings_bottom() {
 	}
 
 	$token_set = (trim((string) read_config_option('tgthold_bot_token')) !== '');
-	$test_url = (isset($config['url_path']) ? $config['url_path'] : '/') . 'plugins/tgthold/tgthold.php?action=test';
+	$test_url = (isset($config['url_path']) ? $config['url_path'] : '/') . 'plugins/tgthold/tgthold.php';
 
 	$token_html = tgthold_bot_token_field_html($token_set);
 	$proxy_html = tgthold_proxy_pass_field_html();

@@ -6,6 +6,7 @@
 */
 
 include_once(dirname(__FILE__) . '/log.php');
+require_once __DIR__ . '/routes.php';
 
 /**
  * Read plugin settings into a normalized array.
@@ -35,16 +36,13 @@ function tgthold_get_config() {
 		$api_retry_count = 5;
 	}
 
-	$chats = array();
-	$raw   = trim(read_config_option('tgthold_chat_ids'));
-	if ($raw !== '') {
-		foreach (preg_split('/[\s,;]+/', $raw) as $id) {
-			$id = trim($id);
-			if ($id !== '') {
-				$chats[] = $id;
-			}
+	$destinations = tgthold_parse_destinations(read_config_option('tgthold_chat_ids'));
+	$routes = array();
+	foreach (tgthold_silent_event_keys() as $event) {
+		$value = trim((string) read_config_option('tgthold_route_' . $event));
+		if ($value !== '') {
+			$routes[$event] = tgthold_parse_destinations($value) ?: array();
 		}
-		$chats = array_values(array_unique($chats));
 	}
 
 	$template_thold = read_config_option('tgthold_template_thold');
@@ -89,9 +87,10 @@ function tgthold_get_config() {
 	return array(
 		'enabled'               => (read_config_option('tgthold_enabled') == 'on'),
 		'bot_token'             => trim((string) read_config_option('tgthold_bot_token')),
-		'chat_ids'              => $chats,
+		'destinations'          => $destinations ?: array(),
+		'routes'                => $routes,
 		'api_base'              => $api_base,
-		'parse_mode'            => read_config_option('tgthold_parse_mode'),
+		'parse_mode'            => (string) read_config_option('tgthold_parse_mode'),
 		'silent_mode'           => $silent_mode,
 		'silent_start'          => $silent_start,
 		'silent_end'            => $silent_end,
@@ -113,7 +112,7 @@ function tgthold_get_config() {
 		'event_device_down'     => (read_config_option('tgthold_event_device_down') == 'on'),
 		'event_device_up'       => (read_config_option('tgthold_event_device_up') == 'on'),
 		'skip_realert'          => (read_config_option('tgthold_skip_realert') == 'on'),
-		'use_emoji'             => (read_config_option('tgthold_use_emoji') != 'off'),
+		'use_emoji'             => (read_config_option('tgthold_use_emoji') === 'on'),
 		'proxy_type'            => read_config_option('tgthold_proxy_type'),
 		'proxy_host'            => trim((string) read_config_option('tgthold_proxy_host')),
 		'proxy_port'            => trim((string) read_config_option('tgthold_proxy_port')),
@@ -427,7 +426,6 @@ function tgthold_is_ready($cfg = null) {
 
 	return ($cfg['enabled']
 		&& $cfg['bot_token'] !== ''
-		&& cacti_sizeof($cfg['chat_ids']) > 0
 		&& function_exists('curl_init'));
 }
 
@@ -505,6 +503,7 @@ function tgthold_api_request_once($method, $params, $cfg = null, $file_field = n
 		'result'       => null,
 		'http_code'    => 0,
 		'error_code'   => 0,
+		'curl_errno'   => 0,
 		'retry_after'  => 0,
 	);
 
@@ -528,6 +527,16 @@ function tgthold_api_request_once($method, $params, $cfg = null, $file_field = n
 	curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
 	curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
 	curl_setopt($ch, CURLOPT_USERAGENT, 'Cacti-TgThold/1.1');
+	$retry_after = 0;
+	curl_setopt($ch, CURLOPT_HEADERFUNCTION, function ($handle, $header) use (&$retry_after) {
+		if (stripos($header, 'HTTP/') === 0) {
+			$retry_after = 0;
+		} elseif (stripos($header, 'Retry-After:') === 0) {
+			$value = trim(substr($header, strlen('Retry-After:')));
+			$retry_after = ctype_digit($value) ? (int) $value : max(0, strtotime($value) - time());
+		}
+		return strlen($header);
+	});
 
 	tgthold_curl_apply_proxy($ch, $cfg);
 
@@ -554,28 +563,44 @@ function tgthold_api_request_once($method, $params, $cfg = null, $file_field = n
 	curl_close($ch);
 
 	$result['http_code'] = $code;
+	$result['retry_after'] = $retry_after;
 
 	if ($errno) {
-		$result['description'] = 'cURL error ' . $errno . ': ' . $error;
+		$result['curl_errno'] = $errno;
+		$result['description'] = 'cURL error ' . $errno . ': ' . tgthold_redact_api_error($error, $cfg);
 		return $result;
 	}
 
-	$decoded = json_decode($body, true);
+	$decoded = json_decode($body, true, 512, JSON_BIGINT_AS_STRING);
 	if (!is_array($decoded)) {
 		$result['description'] = 'Invalid JSON from Telegram (HTTP ' . $code . ').';
 		return $result;
 	}
 
-	$result['ok']          = !empty($decoded['ok']);
-	$result['description'] = isset($decoded['description']) ? $decoded['description'] : '';
+	$result['ok']          = $code >= 200 && $code < 300 && isset($decoded['ok']) && $decoded['ok'] === true;
+	$result['description'] = isset($decoded['description']) && is_string($decoded['description'])
+		? tgthold_redact_api_error($decoded['description'], $cfg) : 'HTTP ' . $code;
 	$result['result']      = isset($decoded['result']) ? $decoded['result'] : null;
 	$result['error_code']  = isset($decoded['error_code']) ? (int) $decoded['error_code'] : 0;
 
 	if (isset($decoded['parameters']['retry_after'])) {
-		$result['retry_after'] = (int) $decoded['parameters']['retry_after'];
+		$result['retry_after'] = max($retry_after, (int) $decoded['parameters']['retry_after']);
 	}
 
 	return $result;
+}
+
+function tgthold_redact_api_error($message, $cfg) {
+	foreach (array('bot_token', 'proxy_pass') as $key) {
+		if (!empty($cfg[$key])) {
+			$message = str_replace($cfg[$key], '[redacted]', $message);
+		}
+	}
+	return $message;
+}
+
+function tgthold_api_rate_limited($result) {
+	return $result['http_code'] === 429 || $result['error_code'] === 429;
 }
 
 /**
@@ -589,34 +614,11 @@ function tgthold_api_should_retry($result) {
 		return false;
 	}
 
-	if ($result['description'] === 'Bot token is not configured.'
-		|| $result['description'] === 'PHP cURL extension is required.') {
-		return false;
-	}
-
-	if (strpos($result['description'], 'cURL error') === 0) {
-		return true;
-	}
-
-	$http = (int) $result['http_code'];
-	if (in_array($http, array(429, 500, 502, 503, 504), true)) {
-		return true;
-	}
-
-	if (strpos($result['description'], 'Invalid JSON from Telegram') === 0 && ($http >= 500 || $http === 0)) {
-		return true;
-	}
-
-	$error_code = isset($result['error_code']) ? (int) $result['error_code'] : 0;
-	if ($error_code === 429 || $error_code >= 500) {
-		return true;
-	}
-
-	if (!$result['ok'] && $http >= 500) {
-		return true;
-	}
-
-	return false;
+	// libcurl proxy/DNS resolution, connection, timeout, empty reply, send and receive errors.
+	return in_array($result['curl_errno'], array(5, 6, 7, 28, 52, 55, 56), true)
+		|| tgthold_api_rate_limited($result)
+		|| $result['http_code'] >= 500
+		|| $result['error_code'] >= 500;
 }
 
 /**
@@ -628,82 +630,10 @@ function tgthold_api_should_retry($result) {
  */
 function tgthold_api_retry_delay($result, $attempt) {
 	if (!empty($result['retry_after']) && (int) $result['retry_after'] > 0) {
-		return min(60, (int) $result['retry_after']);
+		return (int) $result['retry_after'];
 	}
 
 	return min(10, 2 * max(1, (int) $attempt));
-}
-
-/**
- * Low-level Telegram Bot API call with optional retries.
- *
- * @param string $method
- * @param array  $params
- * @param array|null $cfg
- * @param string|null $file_field
- * @param string|null $file_path
- * @param string|null $file_mime
- * @param string|null $file_name
- * @return array{ok:bool, description:string, result:mixed, http_code:int, error_code:int, retry_after:int}
- */
-function tgthold_api_request($method, $params, $cfg = null, $file_field = null, $file_path = null, $file_mime = null, $file_name = null) {
-	if ($cfg === null) {
-		$cfg = tgthold_get_config();
-	}
-
-	$max_retries = 0;
-	if (!empty($cfg['api_retry_enabled'])) {
-		$max_retries = isset($cfg['api_retry_count']) ? (int) $cfg['api_retry_count'] : 2;
-		if ($max_retries < 1) {
-			$max_retries = 1;
-		} elseif ($max_retries > 5) {
-			$max_retries = 5;
-		}
-	}
-
-	$total_attempts = 1 + $max_retries;
-	$last = null;
-
-	for ($attempt = 1; $attempt <= $total_attempts; $attempt++) {
-		$last = tgthold_api_request_once($method, $params, $cfg, $file_field, $file_path, $file_mime, $file_name);
-
-		if (!empty($last['ok'])) {
-			if ($attempt > 1) {
-				tgthold_log(
-					'API ' . $method . ' succeeded on attempt ' . $attempt . '/' . $total_attempts,
-					'ok',
-					array('event_type' => 'api', 'method' => $method, 'http_code' => isset($last['http_code']) ? (int) $last['http_code'] : 0)
-				);
-			}
-			return $last;
-		}
-
-		$can_retry = ($attempt < $total_attempts) && tgthold_api_should_retry($last);
-		if (!$can_retry) {
-			break;
-		}
-
-		$delay = tgthold_api_retry_delay($last, $attempt);
-		tgthold_log(
-			'API ' . $method . ' attempt ' . $attempt . '/' . $total_attempts
-			. ' failed (' . $last['description'] . '), retry in ' . $delay . 's',
-			'warn',
-			array('event_type' => 'api', 'method' => $method, 'http_code' => isset($last['http_code']) ? (int) $last['http_code'] : 0)
-		);
-		sleep($delay);
-	}
-
-	if (!empty($last['ok'])) {
-		return $last;
-	}
-
-	tgthold_log(
-		'API ' . $method . ' failed: ' . $last['description'],
-		'fail',
-		array('event_type' => 'api', 'method' => $method, 'http_code' => isset($last['http_code']) ? (int) $last['http_code'] : 0)
-	);
-
-	return $last;
 }
 
 /**
@@ -723,7 +653,7 @@ function tgthold_escape_html($text) {
  * @return string
  */
 function tgthold_escape_mdv2($text) {
-	$special = array('_', '*', '[', ']', '(', ')', '~', '`', '>', '#', '+', '-', '=', '|', '{', '}', '.', '!');
+	$special = array('\\', '_', '*', '[', ']', '(', ')', '~', '`', '>', '#', '+', '-', '=', '|', '{', '}', '.', '!');
 	$text    = (string) $text;
 	foreach ($special as $ch) {
 		$text = str_replace($ch, '\\' . $ch, $text);
@@ -805,9 +735,9 @@ function tgthold_thold_event_emoji($class, $is_realert = false) {
 	switch ($class) {
 		case 'alert':
 		case 'blalert':
-		case 'alert2warn':
 			return '🔴';
 		case 'warn':
+		case 'alert2warn':
 			return '⚠️';
 		case 'alert2normal':
 		case 'warn2normal':
@@ -873,123 +803,73 @@ function tgthold_format_notification($template, $vars, $cfg, $emoji = '') {
 	return tgthold_prepend_event_emoji($text, $emoji, $cfg);
 }
 
-/**
- * Legacy subject+body formatter (used by test page fallback).
- *
- * @param string $subject
- * @param string $body
- * @param string $parse_mode
- * @return string
- */
-function tgthold_format_message($subject, $body, $parse_mode) {
-	return tgthold_apply_template(
-		($parse_mode === 'HTML' ? '<b>{subject}</b>' : '{subject}') . "\n{body}",
-		array(
-			'subject' => $subject,
-			'body'    => $body,
-		),
-		$parse_mode
-	);
+/** Count conservatively in UTF-16 units, including astral emoji. */
+function tgthold_text_length($text) {
+	return preg_match_all('/./us', $text)
+		+ preg_match_all('/[\x{10000}-\x{10FFFF}]/u', $text);
 }
 
 /**
- * Send a text message to all configured chats.
- *
- * @param string $text
- * @param array|null $cfg
- * @return array{ok:bool, sent:int, failed:int, errors:array}
+ * A short message retains its parse mode. A long formatted message is split as
+ * plain text so no chunk ends inside a tag, entity, escape sequence or UTF-8 character.
  */
-function tgthold_send_message($text, $cfg = null) {
-	if ($cfg === null) {
-		$cfg = tgthold_get_config();
+function tgthold_message_parts($text, $parse_mode) {
+	$text = json_decode(json_encode($text, JSON_INVALID_UTF8_SUBSTITUTE), true);
+	if (tgthold_text_length($text) <= 4096) {
+		return array(array('text' => $text, 'parse_mode' => $parse_mode));
 	}
 
-	$out = array('ok' => false, 'sent' => 0, 'failed' => 0, 'errors' => array());
-
-	if (!cacti_sizeof($cfg['chat_ids'])) {
-		$out['errors'][] = 'No chat IDs configured.';
-		return $out;
+	if ($parse_mode === 'HTML') {
+		$text = preg_replace_callback('/<a\s+href=(["\x27])(.*?)\1[^>]*>(.*?)<\/a>/is', function ($match) {
+			return $match[3] . ' (' . $match[2] . ')';
+		}, $text);
+		$text = html_entity_decode(strip_tags($text), ENT_QUOTES | ENT_HTML401, 'UTF-8');
 	}
 
-	if (strlen($text) > 4096) {
-		$text = substr($text, 0, 4090) . '...';
-	}
-
-	foreach ($cfg['chat_ids'] as $chat_id) {
-		$params = array(
-			'chat_id' => $chat_id,
-			'text'    => $text,
-		);
-
-		if ($cfg['parse_mode'] !== '') {
-			$params['parse_mode'] = $cfg['parse_mode'];
+	$parts = array();
+	$part = '';
+	$length = 0;
+	foreach (preg_split('//u', $text, -1, PREG_SPLIT_NO_EMPTY) as $character) {
+		$width = strlen($character) === 4 ? 2 : 1;
+		if ($length + $width > 4096) {
+			$parts[] = array('text' => $part, 'parse_mode' => '');
+			$part = '';
+			$length = 0;
 		}
-		if ($cfg['disable_notification']) {
-			$params['disable_notification'] = true;
-		}
-
-		$resp = tgthold_api_request('sendMessage', $params, $cfg);
-		if ($resp['ok']) {
-			$out['sent']++;
-		} else {
-			$out['failed']++;
-			$out['errors'][] = 'chat ' . $chat_id . ': ' . $resp['description'];
-		}
+		$part .= $character;
+		$length += $width;
 	}
 
-	$out['ok'] = ($out['sent'] > 0 && $out['failed'] === 0);
-	return $out;
+	$parts[] = array('text' => $part, 'parse_mode' => '');
+	return $parts;
 }
 
-/**
- * Send a photo (with optional caption) to all configured chats.
- *
- * @param string $photo_path
- * @param string $caption
- * @param array|null $cfg
- * @return array{ok:bool, sent:int, failed:int, errors:array}
- */
-function tgthold_send_photo($photo_path, $caption = '', $cfg = null) {
-	if ($cfg === null) {
-		$cfg = tgthold_get_config();
+/** Send one part to one recipient, using the same options for text and photos. */
+function tgthold_send_part($destination, $part, $cfg, $photo_path = null) {
+	$params = array('chat_id' => $destination['chat_id']);
+	if ($destination['thread_id'] > 0) {
+		$params['message_thread_id'] = (int) $destination['thread_id'];
 	}
-
-	$out = array('ok' => false, 'sent' => 0, 'failed' => 0, 'errors' => array());
-
-	if (!is_readable($photo_path)) {
-		$out['errors'][] = 'Photo file is not readable.';
-		return $out;
+	if ($cfg['disable_notification']) {
+		$params['disable_notification'] = true;
 	}
-
-	if (strlen($caption) > 1024) {
-		$caption = substr($caption, 0, 1020) . '...';
-	}
-
-	foreach ($cfg['chat_ids'] as $chat_id) {
-		$params = array(
-			'chat_id' => $chat_id,
-		);
-		if ($caption !== '') {
-			$params['caption'] = $caption;
-			if ($cfg['parse_mode'] !== '') {
-				$params['parse_mode'] = $cfg['parse_mode'];
-			}
+	if (!empty($cfg['command_response'])) {
+		$params['protect_content'] = true;
+		if ($photo_path === null) {
+			$params['link_preview_options'] = array('is_disabled' => true);
 		}
-		if ($cfg['disable_notification']) {
-			$params['disable_notification'] = true;
-		}
-
-		$resp = tgthold_api_request('sendPhoto', $params, $cfg, 'photo', $photo_path, 'image/png', 'graph.png');
-		if ($resp['ok']) {
-			$out['sent']++;
-		} else {
-			$out['failed']++;
-			$out['errors'][] = 'chat ' . $chat_id . ': ' . $resp['description'];
+	}
+	if ($part['text'] !== '') {
+		$params[$photo_path === null ? 'text' : 'caption'] = $part['text'];
+		if ($part['parse_mode'] !== '') {
+			$params['parse_mode'] = $part['parse_mode'];
 		}
 	}
 
-	$out['ok'] = ($out['sent'] > 0 && $out['failed'] === 0);
-	return $out;
+	if ($photo_path !== null) {
+		return tgthold_api_request_once('sendPhoto', $params, $cfg, 'photo', $photo_path, 'image/png', 'graph.png');
+	}
+	return tgthold_api_request_once('sendMessage', $params, $cfg);
 }
 
 /**
@@ -1126,7 +1006,7 @@ function tgthold_render_graph_png($local_graph_id, $timespan = 7, $cfg = null) {
 	}
 
 	$ts_id  = tgthold_effective_timespan($timespan, $cfg);
-	$window = tgthold_timespan_window($ts_id);
+	$window = isset($cfg['graph_window']) ? $cfg['graph_window'] : tgthold_timespan_window($ts_id);
 
 	$graph_data_array = array(
 		'graph_start'   => $window['graph_start'],
@@ -1155,11 +1035,10 @@ function tgthold_render_graph_png($local_graph_id, $timespan = 7, $cfg = null) {
 		return false;
 	}
 
-	$png = $tmp . '.png';
-	@unlink($tmp);
-	if (@file_put_contents($png, $image) === false) {
+	if (@file_put_contents($tmp, $image) === false) {
+		@unlink($tmp);
 		return false;
 	}
 
-	return $png;
+	return $tmp;
 }

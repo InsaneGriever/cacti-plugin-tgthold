@@ -5,16 +5,25 @@
  +-------------------------------------------------------------------------+
 */
 
-chdir('../../');
-include('./include/auth.php');
+require __DIR__ . '/../../include/auth.php';
 
-include_once($config['base_path'] . '/plugins/tgthold/lib/telegram.php');
-include_once($config['base_path'] . '/plugins/tgthold/lib/log.php');
+require_once __DIR__ . '/setup.php';
+require_once __DIR__ . '/include/settings.php';
+require_once __DIR__ . '/lib/queue.php';
+
+if (!tgthold_ensure_setup()) {
+	http_response_code(503);
+	exit(__('TgThold database setup failed. Check the Cacti log.', 'tgthold'));
+}
 
 set_default_action();
 
 switch (get_request_var('action')) {
 	case 'test':
+		if ($_SERVER['REQUEST_METHOD'] !== 'POST' || ($_POST['action'] ?? '') !== 'test') {
+			header('Location: tgthold.php', true, 303);
+			exit;
+		}
 		general_header();
 		tgthold_page_tabs('test');
 		tgthold_test_message();
@@ -27,14 +36,6 @@ switch (get_request_var('action')) {
 		tgthold_show_log();
 		bottom_footer();
 		break;
-
-	case 'clearlog':
-		if (isset_request_var('confirm') && get_nfilter_request_var('confirm') == 'yes') {
-			db_execute('TRUNCATE TABLE plugin_tgthold_log');
-			raise_message('tgthold_log_cleared', __('Telegram log cleared.', 'tgthold'), MESSAGE_LEVEL_INFO);
-		}
-		header('Location: tgthold.php?action=log');
-		exit;
 
 	default:
 		general_header();
@@ -78,8 +79,8 @@ function tgthold_test_form() {
 	form_end_row();
 
 	form_alternate_row();
-	print '<td>' . __('Chat IDs', 'tgthold') . '</td>';
-	print '<td>' . (cacti_sizeof($cfg['chat_ids']) ? html_escape(implode(', ', $cfg['chat_ids'])) : __('Missing', 'tgthold')) . '</td>';
+	print '<td>' . __('Default Destinations', 'tgthold') . '</td>';
+	print '<td>' . html_escape(tgthold_destination_list($cfg['destinations'])) . '</td>';
 	form_end_row();
 
 	form_alternate_row();
@@ -164,10 +165,39 @@ function tgthold_test_form() {
 
 	tgthold_print_template_previews($cfg);
 
-	$url = (isset($config['url_path']) ? $config['url_path'] : '/') . 'plugins/tgthold/tgthold.php?action=test';
-
-	print '<br><a class="linkOverDark ui-button ui-corner-all ui-widget" href="' . html_escape($url) . '">' . __('Send Test Message', 'tgthold') . '</a>';
+	form_start('tgthold.php', 'tgthold_test');
+	print '<input type="hidden" name="action" value="test">';
+	print '<label for="tgthold_test_route">' . __('Destination Route', 'tgthold') . '</label> ';
+	print '<select id="tgthold_test_route" name="route">';
+	foreach (tgthold_test_routes() as $key => $route) {
+		$destinations = tgthold_event_destinations($cfg, $route[0], $route[1]);
+		if ($destinations) {
+			$label = $route[2] . ' (' . tgthold_destination_list($destinations) . ')';
+			print '<option value="' . html_escape($key) . '">' . html_escape($label) . '</option>';
+		}
+	}
+	print '</select> ';
+	print '<button type="submit" class="ui-button ui-corner-all ui-widget">' . __('Send Test Message', 'tgthold') . '</button>';
+	form_end(false);
 	print ' <a class="linkOverDark ui-button ui-corner-all ui-widget" href="' . html_escape((isset($config['url_path']) ? $config['url_path'] : '/') . 'settings.php?tab=tgthold') . '">' . __('Open Settings', 'tgthold') . '</a>';
+}
+
+function tgthold_destination_list($destinations) {
+	$names = array();
+	foreach ($destinations as $destination) {
+		$names[] = $destination['chat_id'] . ($destination['thread_id'] > 0 ? ':' . $destination['thread_id'] : '');
+	}
+	return $names ? implode(', ', $names) : __('None configured', 'tgthold');
+}
+
+function tgthold_test_routes() {
+	$routes = array('default' => array('default', null, __('Default Chat IDs', 'tgthold')));
+	foreach (tgthold_route_labels() as $key => $label) {
+		$routes[$key] = array($key, $key === 'realert' ? 'alert' : null, $label);
+	}
+	$routes['realert'][2] = __('Repeat Threshold Alert', 'tgthold');
+	$routes['repeat_warn'] = array('realert', 'warn', __('Repeat Threshold Warning', 'tgthold'));
+	return $routes;
 }
 
 /**
@@ -209,13 +239,17 @@ function tgthold_print_template_previews($cfg) {
 
 function tgthold_test_message() {
 	$cfg = tgthold_get_config();
+	$routes = tgthold_test_routes();
+	$route = isset($_POST['route']) && is_string($_POST['route']) ? $_POST['route'] : '';
+	$selection = $routes[$route] ?? null;
+	$destinations = $selection ? tgthold_event_destinations($cfg, $selection[0], $selection[1]) : array();
 
 	html_start_box(__('Telegram Test Result', 'tgthold'), '100%', '', '3', 'center', '');
 
 	if ($cfg['bot_token'] === '') {
 		raise_message('tgthold_notoken', __('Bot token is not configured.', 'tgthold'), MESSAGE_LEVEL_ERROR);
-	} elseif (!cacti_sizeof($cfg['chat_ids'])) {
-		raise_message('tgthold_nochats', __('No chat IDs configured.', 'tgthold'), MESSAGE_LEVEL_ERROR);
+	} elseif (!$destinations) {
+		raise_message('tgthold_nochats', __('The selected route has no destinations.', 'tgthold'), MESSAGE_LEVEL_ERROR);
 	} elseif (!function_exists('curl_init')) {
 		raise_message('tgthold_nocurl', __('PHP cURL extension is required.', 'tgthold'), MESSAGE_LEVEL_ERROR);
 	} else {
@@ -227,10 +261,21 @@ function tgthold_test_message() {
 		$vars['message'] = __('Proxy', 'tgthold') . ': ' . (($cfg['proxy_type'] === '' || $cfg['proxy_type'] === 'none') ? __('disabled', 'tgthold') : $cfg['proxy_type'] . '://' . $cfg['proxy_host'] . ':' . $cfg['proxy_port']);
 		$vars['threshold'] = __('Telegram connectivity check', 'tgthold');
 
-		$text = tgthold_format_notification($cfg['template_thold'], $vars, $cfg, tgthold_thold_event_emoji('alert', false));
-		$send_cfg = tgthold_cfg_for_event($cfg, 'alert');
-		$resp = tgthold_send_message($text, $send_cfg);
+		$event = $selection[0] === 'default' ? 'alert' : $selection[0];
+		$is_device = in_array($event, array('device_down', 'device_up'), true);
+		$template = $is_device ? $cfg['template_device'] : $cfg['template_thold'];
+		$classes = array('normal' => 'alert2normal', 'realert' => $selection[1]);
+		$emoji = $is_device ? tgthold_device_event_emoji($event === 'device_down' ? 'DOWN' : 'RECOVERING')
+			: tgthold_thold_event_emoji($classes[$event] ?? $event, $event === 'realert');
+		$text = tgthold_format_notification($template, $vars, $cfg, $emoji);
+		$send_cfg = tgthold_cfg_for_event($cfg, $event);
+		$resp = tgthold_send_test($text, $destinations, $send_cfg);
 		tgthold_log_send_result('sendMessage', $resp, 'test');
+
+		form_alternate_row();
+		print '<td>' . __('Destination Route', 'tgthold') . '</td>';
+		print '<td>' . html_escape($selection[2] . ' (' . tgthold_destination_list($destinations) . ')') . '</td>';
+		form_end_row();
 
 		form_alternate_row();
 		print '<td>' . __('Message preview', 'tgthold') . '</td>';
@@ -268,6 +313,48 @@ function tgthold_test_message() {
 	display_output_messages();
 
 	print '<br><a class="linkOverDark ui-button ui-corner-all ui-widget" href="tgthold.php">' . __('Back', 'tgthold') . '</a>';
+}
+
+function tgthold_send_test($text, $destinations, $cfg) {
+	$response = array('ok' => false, 'sent' => 0, 'failed' => count($destinations), 'errors' => array());
+	if (trim($text) === '') {
+		$response['errors'][] = __('The template produced an empty message.', 'tgthold');
+		return $response;
+	}
+	if (!tgthold_lock_delivery()) {
+		$response['errors'][] = __('The delivery worker is busy. Try again shortly.', 'tgthold');
+		return $response;
+	}
+
+	try {
+		$parts = tgthold_message_parts($text, $cfg['parse_mode']);
+		foreach ($destinations as $destination) {
+			$paused = tgthold_delivery_paused_until();
+			if ($paused > time()) {
+				$response['errors'][] = __('Telegram rate limit. Retry after %s.', date('Y-m-d H:i:s', $paused), 'tgthold');
+				break;
+			}
+
+			foreach ($parts as $part) {
+				$result = tgthold_send_part($destination, $part, $cfg);
+				if (!$result['ok']) {
+					$response['errors'][] = tgthold_destination_list(array($destination)) . ': ' . $result['description'];
+					if (tgthold_api_rate_limited($result)) {
+						tgthold_pause_delivery_until(time() + tgthold_api_retry_delay($result, 1));
+						break 2;
+					}
+					continue 2;
+				}
+			}
+			$response['sent']++;
+			$response['failed']--;
+		}
+	} finally {
+		tgthold_unlock_delivery();
+	}
+
+	$response['ok'] = $response['failed'] === 0;
+	return $response;
 }
 
 /**
@@ -333,6 +420,7 @@ function tgthold_show_log() {
 		'device_up'   => 'device_up',
 		'realert'     => 'realert',
 		'test'        => 'test',
+		'command'     => 'command',
 		'api'         => 'api',
 	);
 	foreach ($types as $k => $label) {
@@ -363,7 +451,6 @@ function tgthold_show_log() {
 		$params
 	);
 
-	$params_limit = $params;
 	$limit = (int) $rows;
 
 	$entries = db_fetch_assoc_prepared(
@@ -379,6 +466,7 @@ function tgthold_show_log() {
 	print '<th>' . __('Event', 'tgthold') . '</th>';
 	print '<th>' . __('Method', 'tgthold') . '</th>';
 	print '<th>' . __('Device', 'tgthold') . '</th>';
+	print '<th>' . __('Chat', 'tgthold') . '</th>';
 	print '<th>' . __('HTTP', 'tgthold') . '</th>';
 	print '<th>' . __('Description', 'tgthold') . '</th>';
 	print '</tr>';
@@ -391,23 +479,25 @@ function tgthold_show_log() {
 			print '<td>' . html_escape($row['event_type']) . '</td>';
 			print '<td>' . html_escape($row['method']) . '</td>';
 			print '<td>' . html_escape($row['device']) . '</td>';
+			print '<td>' . html_escape($row['chat_id']) . '</td>';
 			print '<td>' . ((int) $row['http_code'] > 0 ? (int) $row['http_code'] : '') . '</td>';
 			print '<td style="max-width:40em;word-break:break-word">' . html_escape($row['description']) . '</td>';
 			form_end_row();
 		}
 	} else {
 		form_alternate_row();
-		print '<td colspan="7">' . __('No log entries.', 'tgthold') . '</td>';
+		print '<td colspan="8">' . __('No log entries.', 'tgthold') . '</td>';
 		form_end_row();
 	}
 
 	html_end_box();
 
-	$clear_url = (isset($config['url_path']) ? $config['url_path'] : '/') . 'plugins/tgthold/tgthold.php?action=clearlog&confirm=yes';
-	print '<br><a class="linkOverDark ui-button ui-corner-all ui-widget" href="' .
-		html_escape($clear_url) . '" onclick="return confirm(\'' .
-		html_escape(__('Clear all Telegram log entries?', 'tgthold'), ENT_QUOTES) .
-		'\');">' . __('Clear Log', 'tgthold') . '</a>';
+	if (api_plugin_user_realm_auth('tgthold_clear_log.php')) {
+		form_start('tgthold_clear_log.php', 'tgthold_clear_log');
+		$confirm = 'return confirm(' . json_encode(__('Clear all Telegram log entries?', 'tgthold')) . ')';
+		print '<button type="submit" class="ui-button ui-corner-all ui-widget" onclick="' . html_escape($confirm) . '">' . __('Clear Log', 'tgthold') . '</button>';
+		form_end(false);
+	}
 	print ' <a class="linkOverDark ui-button ui-corner-all ui-widget" href="' .
 		html_escape((isset($config['url_path']) ? $config['url_path'] : '/') . 'settings.php?tab=tgthold') .
 		'">' . __('Open Settings', 'tgthold') . '</a>';
