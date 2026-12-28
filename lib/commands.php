@@ -149,21 +149,26 @@ function tgthold_command_payloads($command, $cfg) {
 			: __('Threshold #%s is not currently triggered.', $command['threshold_id'], 'tgthold');
 		return array(tgthold_command_text($message));
 	}
+	tgthold_load_thold_formatters();
+	$template = $cfg['template_thold'];
 	$payloads = array();
 	foreach (array_slice($rows, 0, 5) as $row) {
+		$class = array(1 => 'alert', 2 => 'blalert', 3 => 'warn')[(int) $row['severity']];
+		$current = tgthold_command_value($row['lastread'], $row);
+		$subject = tgthold_command_threshold_subject($row, $class === 'warn' ? 'WARNING' : 'ALERT', $current);
 		$save = array(
-			'class' => array(1 => 'alert', 2 => 'blalert', 3 => 'warn')[(int) $row['severity']],
-			'subject' => $row['threshold_name'],
+			'class' => $class,
+			'subject' => $subject,
 			'thold_data' => $row,
-			'host_data' => array('id' => $row['host_id'], 'description' => $row['device'], 'hostname' => $row['hostname'],
-				'site_id' => $row['site_id'], 'location' => $row['location']),
+			'host_data' => array('id' => $row['host_id'], 'description' => $row['device'], 'hostname' => $row['host_hostname'],
+				'site_id' => $row['host_site_id'], 'location' => $row['host_location']),
 		);
 		$built = tgthold_build_thold_vars($save);
-		if ($built['vars']['current'] === '') {
-			$built['vars']['current'] = __('N/A', 'tgthold');
-		}
-		$text = tgthold_format_notification($cfg['template_thold'], $built['vars'], $cfg, tgthold_thold_event_emoji($save['class']));
-		if (strpos($cfg['template_thold'], '{current}') === false) {
+		$built['vars']['current'] = $current;
+		$text = tgthold_format_notification($template, $built['vars'], $cfg, tgthold_thold_event_emoji($class));
+		$reading_suffix = ' with ' . $current;
+		$reading_in_subject = strpos($template, '{subject}') !== false && substr($subject, -strlen($reading_suffix)) === $reading_suffix;
+		if (strpos($template, '{current}') === false && !$reading_in_subject) {
 			$reading = __('Current', 'tgthold') . ': ' . $built['vars']['current'];
 			$text .= "\n" . tgthold_escape_value($reading, $cfg['parse_mode']);
 		}
@@ -173,7 +178,7 @@ function tgthold_command_payloads($command, $cfg) {
 	if (count($rows) > 5) {
 		$lines = array(__('More triggered thresholds. Send /thold ID for its graph.', 'tgthold'));
 		foreach (array_slice($rows, 5, 95) as $row) {
-			$reading = $row['lastread'] === null || $row['lastread'] === '' ? __('N/A', 'tgthold') : $row['lastread'];
+			$reading = tgthold_command_value($row['lastread'], $row);
 			$lines[] = '#' . $row['id'] . ' ' . $row['threshold_name'] . ' · ' . $reading;
 		}
 		if (count($rows) > 100) {
@@ -182,6 +187,67 @@ function tgthold_command_payloads($command, $cfg) {
 		$payloads[] = tgthold_command_text(implode("\n", $lines));
 	}
 	return $payloads;
+}
+
+/** Load the same function library as the installed Thold poller. */
+function tgthold_load_thold_formatters() {
+	global $config;
+	if (function_exists('get_email_subject')) {
+		return;
+	}
+
+	$path = $config['base_path'] . '/plugins/thold/';
+	$info = is_readable($path . 'INFO') ? parse_ini_file($path . 'INFO', true) : array();
+	$version = $info['info']['version'] ?? '0';
+	$minimum_php = $info['info']['php'] ?? '0';
+	// Earlier Thold releases built subjects inline and can contain legacy PHP syntax.
+	if (version_compare($version, '1.8', '<') || version_compare(PHP_VERSION, $minimum_php, '<')) {
+		return;
+	}
+	foreach (array('includes/functions.php', 'thold_functions.php') as $file) {
+		if (is_readable($path . $file)) {
+			require_once $path . $file;
+			return;
+		}
+	}
+}
+
+function tgthold_command_value($value, $row) {
+	if (!is_numeric($value)) {
+		return __('N/A', 'tgthold');
+	}
+	$decimals = (int) ($row['decimals'] ?? -1);
+	$decimals = $decimals < 0 ? 2 : $decimals;
+	$base = (int) $row['base_value'];
+	if (!function_exists('thold_format_number')) {
+		return number_format_i18n($value, $decimals, $base > 1 ? $base : 1024);
+	}
+	$formatted = thold_format_number($value, $decimals, $base ?: 1000, (int) $row['data_type'] !== 2,
+		!empty($row['show_units']), $row['units_suffix'] ?? '');
+	return html_entity_decode($formatted, ENT_QUOTES | ENT_HTML401, 'UTF-8');
+}
+
+function tgthold_command_threshold_subject($row, $phase, $current) {
+	$name = $row['threshold_name'] !== '' ? $row['threshold_name'] : '#' . $row['id'];
+	$baseline = (int) $row['thold_type'] === 1;
+	$direction = (int) ($baseline ? $row['bl_alert'] : $row['thold_alert']);
+	$above = $direction === (defined('STAT_HI') ? STAT_HI : 2);
+	$below = $direction === (defined('STAT_LO') ? STAT_LO : 1);
+	$prefix = (int) $row['thold_type'] === 2 ? 'time' : 'thold';
+	$limit = $row[$prefix . ($phase === 'WARNING' ? '_warning' : '') . ($above ? '_hi' : '_low')];
+	$value = $row['lastread'];
+
+	// A time-based threshold can stay active while its latest sample is within bounds.
+	if (!is_numeric($value) || !is_numeric($limit) || !(($above && $value > $limit) || ($below && $value < $limit))) {
+		return $phase . ': ' . $name;
+	}
+	if (function_exists('get_email_subject')) {
+		$row['name_cache'] = $name;
+		$row['location'] = $row['host_location'];
+		return html_entity_decode(get_email_subject($phase, false, $value, true, $above, $row), ENT_QUOTES | ENT_HTML401, 'UTF-8');
+	}
+	return sprintf('%s: %s is still %s %s of %s with %s', $phase, $name, $above ? 'above' : 'below',
+		$baseline ? 'Baseline Threshold' : 'Threshold', tgthold_command_value($limit, $row), $current);
 }
 
 function tgthold_command_text($text) {
@@ -228,7 +294,6 @@ function tgthold_active_thresholds($threshold_id) {
 	$enabled = db_column_exists('thold_data', 'thold_per_enabled')
 		? "td.thold_per_enabled = 'on' AND (td.template_enabled <> 'on' OR td.thold_enabled = 'on')"
 		: "td.thold_enabled = 'on'";
-	$timespan = db_column_exists('thold_data', 'graph_timespan') ? 'td.graph_timespan' : '7';
 	$params = array($baseline_trigger, $default_trigger, $default_trigger);
 	$filter = '';
 	if ($threshold_id !== null) {
@@ -236,9 +301,10 @@ function tgthold_active_thresholds($threshold_id) {
 		$params[] = $threshold_id;
 	}
 	return db_fetch_assoc_prepared("SELECT active.* FROM (
-		SELECT td.id, td.host_id, td.name, td.name_cache, td.data_source_name, td.lastread,
-			td.local_graph_id, $timespan AS graph_timespan, h.description AS device, h.hostname, h.location, h.site_id,
-			COALESCE(NULLIF(td.name_cache, ''), NULLIF(td.name, ''), td.data_source_name) AS threshold_name,
+		SELECT td.*, h.description AS device, h.hostname AS host_hostname, h.location AS host_location,
+			h.site_id AS host_site_id, (SELECT gg.base_value FROM graph_templates_graph AS gg
+				WHERE gg.local_graph_id = td.local_graph_id AND td.local_graph_id > 0 LIMIT 1) AS base_value,
+			COALESCE(NULLIF(td.name_cache, ''), NULLIF(td.name, ''), td.data_source_name, '') AS threshold_name,
 			CASE
 				WHEN td.thold_type = 1 AND td.bl_alert IN (1, 2)
 					AND td.bl_fail_count >= COALESCE(td.bl_fail_trigger, ?) THEN 2

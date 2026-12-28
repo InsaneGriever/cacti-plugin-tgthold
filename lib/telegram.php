@@ -854,7 +854,9 @@ function tgthold_send_part($destination, $part, $cfg, $photo_path = null) {
 		$params['disable_notification'] = true;
 	}
 	if (!empty($cfg['command_response'])) {
-		$params['protect_content'] = true;
+		if (empty($cfg['command_allow_forwarding'])) {
+			$params['protect_content'] = true;
+		}
 		if ($photo_path === null) {
 			$params['link_preview_options'] = array('is_disabled' => true);
 		}

@@ -499,6 +499,12 @@ function tgthold_config_settings() {
 		'options'       => array('options' => 'tgthold_validate_command_chats'),
 		'default'       => '',
 	);
+	$settings['tgthold']['tgthold_command_allow_forwarding'] = array(
+		'friendly_name' => __('Allow Copying and Forwarding', 'tgthold'),
+		'description'   => __('Allow Telegram users to copy or forward new replies to /down and /thold, including graph images.', 'tgthold'),
+		'method'        => 'checkbox',
+		'default'       => '',
+	);
 }
 
 function tgthold_route_labels() {

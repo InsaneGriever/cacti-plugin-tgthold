@@ -136,9 +136,9 @@ function tgthold_set_default_options() {
 
 function plugin_tgthold_uninstall() {
 	db_execute('DROP TABLE IF EXISTS plugin_tgthold_log, plugin_tgthold_queue');
-	db_execute_prepared('DELETE FROM settings WHERE name IN (?, ?, ?, ?, ?)', array(
+	db_execute_prepared('DELETE FROM settings WHERE name IN (?, ?, ?, ?, ?, ?)', array(
 		'tgthold_schema_version', 'tgthold_delivery_paused_until', 'tgthold_updates_cursor',
-		'tgthold_commands_enabled', 'tgthold_command_chats',
+		'tgthold_commands_enabled', 'tgthold_command_chats', 'tgthold_command_allow_forwarding',
 	));
 
 	return true;

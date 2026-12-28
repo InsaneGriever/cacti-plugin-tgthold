@@ -126,6 +126,7 @@ function tgthold_process_delivery($job, $cfg, &$graph_key, &$photo) {
 			return tgthold_complete_delivery($job['id']);
 		}
 		$cfg['command_response'] = true;
+		$cfg['command_allow_forwarding'] = read_config_option('tgthold_command_allow_forwarding', true) === 'on';
 	}
 	$meta['chat_id'] = $job['chat_id'];
 	$destination = $job['chat_id'] . ($job['thread_id'] > 0 ? ':' . $job['thread_id'] : '');

@@ -1,6 +1,6 @@
 # TgThold — Telegram notifications for Cacti Thold
 
-**Version 1.0.5**
+**Version 1.0.6**
 
 Plugin `tgthold` sends **Thold** events to Telegram: threshold alerts, warnings, and restorals, plus device down / recovering.
 
@@ -35,7 +35,7 @@ Hooks: `thold_action`, `thold_device_down`, `thold_device_recovering`.
 2. Extract the release archive into Cacti plugins (directory name must be `tgthold`):
 
    ```bash
-   tar -xzf tgthold-1.0.5.tar.gz -C /var/www/html/cacti/plugins/
+   tar -xzf tgthold-1.0.6.tar.gz -C /var/www/html/cacti/plugins/
    chown -R www-data:www-data /var/www/html/cacti/plugins/tgthold
    ```
 
@@ -80,11 +80,11 @@ In **Settings → Telegram → Telegram Commands**, turn on **Enable Telegram Co
 | `/thold` | Up to five active thresholds as regular notifications with the configured message template, latest saved value and a graph image. Further matches appear as a text list with IDs and values. |
 | `/thold 123` | The current notification and graph for active threshold `123`. |
 
-The threshold commands use the latest measurements available to Thold at the time of the request. They include triggered alerts, warnings and baseline alerts. Graphs use the plugin's graph theme and time-span settings. In groups, address the bot as `/down@BotUsername` or `/thold@BotUsername` when Telegram's privacy mode is enabled.
+The threshold commands use the latest measurements available to Thold at the time of the request. They include triggered alerts, warnings and baseline alerts. Readings use Thold's number formatting. The default subject includes the relevant limit while the latest measurement is still out of bounds. Graphs use the plugin's graph theme and time-span settings. In groups, address the bot as `/down@BotUsername` or `/thold@BotUsername` when Telegram's privacy mode is enabled.
 
 The Cacti poller starts a background task that makes outbound `getUpdates` requests through the configured Bot API endpoint and proxy. Cacti needs no public URL or incoming connection for these commands. Use a bot token dedicated to this plugin or one without another webhook or `getUpdates` consumer.
 
-Replies go to the same authorized chat or topic as the command. Members of an authorized group can request and see monitoring data, independent of their Cacti account permissions. Use a private chat or a trusted operations group. The bot requests forwarding protection for replies.
+Replies go to the same authorized chat or topic as the command. Members of an authorized group can request and see monitoring data, independent of their Cacti account permissions. Use a private chat or a trusted operations group. Replies are protected by default. Enable **Allow Copying and Forwarding** under **Telegram Commands** to allow sharing new replies and their graphs.
 
 ## Message templates
 

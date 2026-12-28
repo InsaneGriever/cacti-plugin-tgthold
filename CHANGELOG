@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.6
+
+- Use Thold's formatted readings and native alert subjects for current threshold replies.
+- Add an option to allow copying and forwarding Telegram command replies, including graphs.
+
 ## 1.0.5
 
 - Add event routes for multiple Telegram chats and forum topics.
