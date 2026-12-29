@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.7
+
+- Add `/device <name or IP>` for device status, downtime, active thresholds, and polling timestamps.
+
 ## 1.0.6
 
 - Use Thold's formatted readings and native alert subjects for current threshold replies.

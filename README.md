@@ -1,6 +1,6 @@
 # TgThold — Telegram notifications for Cacti Thold
 
-**Version 1.0.6**
+**Version 1.0.7**
 
 Plugin `tgthold` sends **Thold** events to Telegram: threshold alerts, warnings, and restorals, plus device down / recovering.
 
@@ -35,7 +35,7 @@ Hooks: `thold_action`, `thold_device_down`, `thold_device_recovering`.
 2. Extract the release archive into Cacti plugins (directory name must be `tgthold`):
 
    ```bash
-   tar -xzf tgthold-1.0.6.tar.gz -C /var/www/html/cacti/plugins/
+   tar -xzf tgthold-1.0.7.tar.gz -C /var/www/html/cacti/plugins/
    chown -R www-data:www-data /var/www/html/cacti/plugins/tgthold
    ```
 
@@ -79,6 +79,9 @@ In **Settings → Telegram → Telegram Commands**, turn on **Enable Telegram Co
 | `/down` | Monitored devices with Cacti status Down. Each entry shows its configured hostname or IP address, the recorded outage start in the Cacti server's time zone, and elapsed downtime. Disabled and recovering devices are excluded. |
 | `/thold` | Up to five active thresholds as regular notifications with the configured message template, latest saved value and a graph image. Further matches appear as a text list with IDs and values. |
 | `/thold 123` | The current notification and graph for active threshold `123`. |
+| `/device <name or IP>` | Device status, downtime, last poll estimate, latest recorded Thold sample when available, and triggered thresholds with their readings. Use `/device #123` when names match multiple devices. |
+
+The last poll estimate comes from the device record that Cacti updates during polling. Device edits can also update that timestamp.
 
 The threshold commands use the latest measurements available to Thold at the time of the request. They include triggered alerts, warnings and baseline alerts. Readings use Thold's number formatting. The default subject includes the relevant limit while the latest measurement is still out of bounds. Graphs use the plugin's graph theme and time-span settings. In groups, address the bot as `/down@BotUsername` or `/thold@BotUsername` when Telegram's privacy mode is enabled.
 

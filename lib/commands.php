@@ -89,18 +89,20 @@ function tgthold_read_command($message, $bot_username, $chats) {
 	if ((!empty($message['is_topic_message']) && $thread < 1) || !tgthold_command_chat_allowed($chats, $chat_id, $thread)) {
 		return null;
 	}
-	if (!preg_match('/\A\/(down|thold)(?:@([A-Za-z0-9_]+))?(?: +([1-9][0-9]{0,9}))?\z/i', trim($message['text'] ?? ''), $matches)) {
+	if (!preg_match('/\A\/(down|thold|device)(?:@([A-Za-z0-9_]+))?(?:[ \t]+([^\r\n]+))?\z/i', trim($message['text'] ?? ''), $matches)) {
 		return null;
 	}
 	if (!empty($matches[2]) && strcasecmp($matches[2], $bot_username) !== 0) {
 		return null;
 	}
 	$name = strtolower($matches[1]);
-	$threshold_id = $matches[3] ?? null;
-	if ($name === 'down' && $threshold_id !== null) {
+	$argument = $matches[3] ?? null;
+	if (($name === 'down' && $argument !== null)
+		|| ($name === 'thold' && $argument !== null && !preg_match('/\A[1-9][0-9]{0,9}\z/', $argument))) {
 		return null;
 	}
-	return array('name' => $name, 'threshold_id' => $threshold_id, 'chat_id' => $chat_id, 'thread_id' => $thread);
+	return array('name' => $name, 'threshold_id' => $name === 'thold' ? $argument : null,
+		'device_search' => $name === 'device' ? $argument : null, 'chat_id' => $chat_id, 'thread_id' => $thread);
 }
 
 /** Record the cursor and deliveries together so a restart does not enqueue a reply twice. */
@@ -137,6 +139,9 @@ function tgthold_command_payloads($command, $cfg) {
 	if ($command['name'] === 'down') {
 		return array(tgthold_command_text(tgthold_down_devices_report()));
 	}
+	if ($command['name'] === 'device') {
+		return array(tgthold_command_text(tgthold_device_report($command['device_search'] ?? null)));
+	}
 	if (!api_plugin_is_enabled('thold') || !db_table_exists('thold_data')) {
 		return array(tgthold_command_text(__('Threshold status is unavailable.', 'tgthold')));
 	}
@@ -153,7 +158,7 @@ function tgthold_command_payloads($command, $cfg) {
 	$template = $cfg['template_thold'];
 	$payloads = array();
 	foreach (array_slice($rows, 0, 5) as $row) {
-		$class = array(1 => 'alert', 2 => 'blalert', 3 => 'warn')[(int) $row['severity']];
+		$class = tgthold_command_threshold_class($row['severity']);
 		$current = tgthold_command_value($row['lastread'], $row);
 		$subject = tgthold_command_threshold_subject($row, $class === 'warn' ? 'WARNING' : 'ALERT', $current);
 		$save = array(
@@ -254,6 +259,10 @@ function tgthold_command_text($text) {
 	return tgthold_delivery_payload($text, 0, 0, array('parse_mode' => ''), true, array('event_type' => 'command'));
 }
 
+function tgthold_command_threshold_class($severity) {
+	return array(1 => 'alert', 2 => 'blalert', 3 => 'warn')[(int) $severity];
+}
+
 function tgthold_down_devices_report() {
 	$devices = db_fetch_assoc_prepared("SELECT id, description, hostname, UNIX_TIMESTAMP(status_fail_date) AS down_since FROM host
 		WHERE status = ? AND (disabled = '' OR disabled IS NULL) ORDER BY description, id LIMIT 101", array(HOST_DOWN));
@@ -267,28 +276,114 @@ function tgthold_down_devices_report() {
 		: __('Down devices (%d)', count($devices), 'tgthold'));
 	$now = time();
 	foreach (array_slice($devices, 0, 100) as $device) {
-		$name = trim((string) $device['description']);
-		$hostname = trim((string) $device['hostname']);
-		$line = rtrim('#' . $device['id'] . ' ' . ($name !== '' ? $name : $hostname));
-		if ($name !== '' && $hostname !== '' && strcasecmp($hostname, $name) !== 0) {
-			$line .= ' (' . $hostname . ')';
-		}
-
-		$down_since = (int) $device['down_since'];
-		if ($down_since <= 0 || $down_since > $now) {
-			$lines[] = $line . ' · ' . __('Down since unknown', 'tgthold');
-			continue;
-		}
-
-		$elapsed = $now - $down_since;
-		$duration = get_daysfromtime($elapsed, $elapsed < 60, '', DAYS_FORMAT_MEDIUM);
-		$lines[] = $line . ' · ' . __('Down since %s (%s)', date('Y-m-d H:i:s P', $down_since),
-			$duration !== '' ? $duration : __('0 secs', 'tgthold'), 'tgthold');
+		$lines[] = tgthold_device_label($device) . ' · ' . tgthold_device_downtime((int) $device['down_since'], $now);
 	}
 	return implode("\n", $lines);
 }
 
-function tgthold_active_thresholds($threshold_id) {
+function tgthold_device_label($device) {
+	$name = trim((string) $device['description']);
+	$hostname = trim((string) $device['hostname']);
+	$label = rtrim('#' . $device['id'] . ' ' . ($name !== '' ? $name : $hostname));
+	if ($name !== '' && $hostname !== '' && strcasecmp($hostname, $name) !== 0) {
+		$label .= ' (' . $hostname . ')';
+	}
+	return $label;
+}
+
+function tgthold_device_downtime($down_since, $now) {
+	if ($down_since <= 0 || $down_since > $now) {
+		return __('Down since unknown', 'tgthold');
+	}
+	$elapsed = $now - $down_since;
+	$duration = get_daysfromtime($elapsed, $elapsed < 60, '', DAYS_FORMAT_MEDIUM);
+	return __('Down since %s (%s)', date('Y-m-d H:i:s P', $down_since),
+		$duration !== '' ? $duration : __('0 secs', 'tgthold'), 'tgthold');
+}
+
+function tgthold_device_report($search) {
+	$search = trim((string) $search);
+	if ($search === '' || strlen($search) > 600) {
+		return __('Use /device <name or IP address>.', 'tgthold');
+	}
+	$devices = tgthold_find_devices($search);
+	if ($devices === false) {
+		return __('Device status is unavailable.', 'tgthold');
+	}
+	if (!$devices) {
+		return __('No device matches %s.', $search, 'tgthold');
+	}
+	if (count($devices) > 1) {
+		$lines = array(__('Multiple devices match. Use /device #ID to select one.', 'tgthold'));
+		foreach (array_slice($devices, 0, 10) as $device) {
+			$lines[] = tgthold_device_label($device);
+		}
+		if (count($devices) > 10) {
+			$lines[] = __('Showing the first 10 matches.', 'tgthold');
+		}
+		return implode("\n", $lines);
+	}
+
+	$device = reset($devices);
+	$disabled = !empty($device['disabled']);
+	$status = (int) $device['status'];
+	$now = time();
+	$lines = array(tgthold_device_label($device),
+		__('Status: %s', strip_tags(get_colored_device_status($disabled, $status)), 'tgthold'));
+	if (!$disabled && in_array($status, array(HOST_DOWN, HOST_RECOVERING), true)) {
+		$lines[] = tgthold_device_downtime((int) $device['down_since'], $now);
+	} else {
+		$lines[] = !$disabled && $status === HOST_UP ? __('Downtime: none', 'tgthold') : __('Downtime: unknown', 'tgthold');
+	}
+
+	$last_updated = (int) $device['last_updated'];
+	$lines[] = (int) $device['total_polls'] > 0 && $last_updated > 0 && $last_updated <= $now
+		? __('Last poll (estimated): %s', date('Y-m-d H:i:s P', $last_updated), 'tgthold') : __('Last poll: unknown', 'tgthold');
+	if (!api_plugin_is_enabled('thold') || !db_table_exists('thold_data')) {
+		$lines[] = __('Threshold status is unavailable.', 'tgthold');
+		return implode("\n", $lines);
+	}
+	$last_sample = (int) db_fetch_cell_prepared('SELECT MAX(UNIX_TIMESTAMP(lasttime)) FROM thold_data WHERE host_id = ?', array($device['id']));
+	if ($last_sample > 0 && $last_sample <= $now) {
+		$lines[] = __('Last Thold sample: %s', date('Y-m-d H:i:s P', $last_sample), 'tgthold');
+	}
+	$thresholds = tgthold_active_thresholds(null, $device['id']);
+	if ($thresholds === false) {
+		$lines[] = __('Threshold status is unavailable.', 'tgthold');
+	} elseif (!$thresholds) {
+		$lines[] = __('No thresholds are currently triggered on this device.', 'tgthold');
+	} else {
+		$lines[] = count($thresholds) > 100 ? __('Active thresholds (first 100)', 'tgthold') : __('Active thresholds (%d)', count($thresholds), 'tgthold');
+		tgthold_load_thold_formatters();
+		foreach (array_slice($thresholds, 0, 100) as $row) {
+			$class = tgthold_class_label(tgthold_command_threshold_class($row['severity']));
+			$reading = tgthold_command_value($row['lastread'], $row);
+			$lines[] = '#' . $row['id'] . ' [' . $class . '] ' . $row['threshold_name'] . ' · ' . $reading;
+		}
+	}
+	return implode("\n", $lines);
+}
+
+function tgthold_find_devices($search) {
+	$fields = 'id, description, hostname, status, disabled, total_polls,
+		UNIX_TIMESTAMP(status_fail_date) AS down_since, UNIX_TIMESTAMP(last_updated) AS last_updated';
+	$visible = "(deleted = '' OR deleted IS NULL)";
+	if (preg_match('/\A#([1-9][0-9]{0,9})\z/', $search, $matches)) {
+		return db_fetch_assoc_prepared("SELECT $fields FROM host WHERE $visible AND id = ?", array($matches[1]));
+	}
+	$devices = db_fetch_assoc_prepared("SELECT $fields,
+		(LOWER(description) = LOWER(?) OR LOWER(hostname) = LOWER(?)) AS exact_match
+		FROM host WHERE $visible AND (LOCATE(LOWER(?), LOWER(description)) > 0 OR LOCATE(LOWER(?), LOWER(hostname)) > 0)
+		ORDER BY exact_match DESC, description, id LIMIT 11", array($search, $search, $search, $search));
+	if ($devices && !empty($devices[0]['exact_match'])) {
+		return array_values(array_filter($devices, function ($device) {
+			return !empty($device['exact_match']);
+		}));
+	}
+	return $devices;
+}
+
+function tgthold_active_thresholds($threshold_id, $host_id = null) {
 	$default_trigger = max(1, (int) read_config_option('alert_trigger'));
 	$baseline_trigger = max(1, (int) read_config_option('alert_bl_trigger'));
 	$enabled = db_column_exists('thold_data', 'thold_per_enabled')
@@ -299,6 +394,10 @@ function tgthold_active_thresholds($threshold_id) {
 	if ($threshold_id !== null) {
 		$filter = ' AND td.id = ?';
 		$params[] = $threshold_id;
+	}
+	if ($host_id !== null) {
+		$filter .= ' AND td.host_id = ?';
+		$params[] = $host_id;
 	}
 	return db_fetch_assoc_prepared("SELECT active.* FROM (
 		SELECT td.*, h.description AS device, h.hostname AS host_hostname, h.location AS host_location,

@@ -485,7 +485,7 @@ function tgthold_config_settings() {
 	);
 	$settings['tgthold']['tgthold_commands_enabled'] = array(
 		'friendly_name' => __('Enable Telegram Commands', 'tgthold'),
-		'description'   => __('Poll Telegram for /down and /thold. Requires Enable Telegram Notifications and at least one authorized chat or topic.', 'tgthold'),
+		'description'   => __('Poll Telegram for /down, /thold, and /device. Requires Enable Telegram Notifications and at least one authorized chat or topic.', 'tgthold'),
 		'method'        => 'checkbox',
 		'default'       => '',
 	);
